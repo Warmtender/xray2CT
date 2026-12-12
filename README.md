@@ -31,6 +31,25 @@ uv run xray2ct --views 2 --iters 300 --out runs/v2
 uv run xray2ct --ct path/ct.nii.gz --labelmap path/seg.nii.gz --views 2
 ```
 
+### Data: TotalSegmentator v2
+
+```bash
+# zenodo.org/records/10047292, 23.6 GB, md5 fe250e5718e0a3b5df4c4ea9d58a62fe
+unzip -q data/Totalsegmentator_dataset_v201.zip -d data/v201
+uv run python scripts/prepare_totalseg.py data/v201 data/processed --workers 8
+uv run python scripts/inspect_processed.py data/processed/s0322.pt --out runs/qc
+uv run xray2ct --ct data/processed/s0322.pt --views 2
+```
+
+Only scans covering the full thorax are kept (T1-T12 present, lungs not cut). Each is cropped
+to a 96³ × 4 mm box around lungs + thoracic spine, with labels grouped into 9 classes
+(`labels.py`) and the T1-T12 centroids as landmarks. The official TotalSegmentator split
+(train/val/test) is kept in `data/processed/index.csv`. Densities use the fixed
+mapping μ/μ_water = 1 + HU/1000, the same for every patient.
+
+Known limits: regions outside the scanned FOV are filled with air (`fov` mask stored), and the
+scanner table is still in the volume.
+
 Each run writes `metrics.json` (PSNR, 3D SSIM, bone Dice), `history.json`, `volume.pt`
 and `summary.png` to `--out`.
 
