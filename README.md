@@ -50,6 +50,22 @@ mapping μ/μ_water = 1 + HU/1000, the same for every patient.
 Known limits: regions outside the scanned FOV are filled with air (`fov` mask stored), and the
 scanner table is still in the volume.
 
+### Training approach 1 (feed-forward radiographs → CT)
+
+```bash
+# quick CPU smoke test
+uv run python scripts/train.py --out runs/smoke --limit 4 --steps 4 --batch-size 2 --width 16
+# real run (GPU); resumes automatically from runs/ff_v2/last.pt
+uv run python scripts/train.py --data data/processed --out runs/ff_v2
+sbatch scripts/slurm/train.sbatch          # on the cluster, adapt partition/gres first
+# final numbers on the held-out test split
+uv run python scripts/train.py --out runs/ff_v2 --eval-only --eval-split test
+```
+
+DRRs are rendered on the GPU at every step with pose jitter and noise. The network
+encodes each view in 2D, lifts the features into 3D along the true X-ray paths, and a 3D U-Net
+outputs μ at 96³. The loss is L1 on volume plus a projection-consistency term.
+
 Each run writes `metrics.json` (PSNR, 3D SSIM, bone Dice), `history.json`, `volume.pt`
 and `summary.png` to `--out`.
 
