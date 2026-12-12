@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+runs/
+data/
+*.nii.gz
+*.pt

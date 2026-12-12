@@ -1,0 +1,65 @@
+# xray2ct
+
+Patient-specific 3D CT reconstruction from one or two 2D radiographs, using
+differentiable rendering ([DiffDRR](https://github.com/eigenvivek/DiffDRR)) as the
+physical forward model and, in later stages, a learned anatomical prior.
+
+## Problem
+
+Given radiographs `y_k`, k = 1..K (K = 1-2), with known C-arm geometry, recover the
+attenuation volume `mu`:
+
+    y_k = P_k(mu) + noise,     P_k = line integrals along X-rays (Beer-Lambert, log domain)
+
+With K = 2 the system has ~2·128² equations for ~90³ unknowns: the problem is severely
+ill-posed, so the null space of `{P_k}` must be filled by a prior `p(mu)`.
+
+## Setup
+
+```bash
+uv sync --extra cpu      # laptop (no GPU)
+uv sync --extra cu124    # GPU cluster (CUDA 12.4 wheels)
+```
+
+## Usage
+
+```bash
+# Simulate 2 radiographs (AP + lateral) from DiffDRR's bundled chest CT, reconstruct, evaluate
+uv run xray2ct --views 2 --iters 300 --out runs/v2
+
+# Your own CT + TotalSegmentator labelmap
+uv run xray2ct --ct path/ct.nii.gz --labelmap path/seg.nii.gz --views 2
+```
+
+Each run writes `metrics.json` (PSNR, 3D SSIM, bone Dice), `history.json`, `volume.pt`
+and `summary.png` to `--out`.
+
+## Code
+
+| module | role |
+|---|---|
+| `data.py` | CT/labelmap loading (TorchIO subjects), bone masks from TotalSegmentator groups |
+| `geometry.py` | C-arm poses (views spread over an arc) |
+| `recon.py` | baseline 0: voxel-grid optimization, projection MSE + TV, softplus positivity |
+| `metrics.py` | PSNR, SSIM-3D, Dice |
+| `cli.py` | simulate → reconstruct → evaluate → save |
+
+## Roadmap
+
+- [x] **0. Prior-free baseline**: analysis-by-synthesis on a voxel grid with TV.
+  Reproduces the projections almost exactly, but gives a volume smeared along rays.
+  This is the lower bound.
+- [ ] **1. Data**: TotalSegmentator v2 (Zenodo, ~1.2k CTs + 117 structures). Standard
+  thoracic crop, 2-4 mm resampling, train/val/test split by patient. Synthetic DRR pairs
+  rendered on the fly with DiffDRR.
+- [ ] **2. Implicit representation**: per-patient neural field (hash-grid MLP) in place of
+  the voxel grid, to compare against baseline 0.
+- [ ] **3. Learned prior (main contribution)**: 3D diffusion prior on CT (latent or
+  patch-based), with posterior sampling guided by the DiffDRR likelihood (DPS / DDS-style).
+  Multiple samples give a voxel-wise uncertainty map, which tells us where the depth
+  ambiguity remains.
+- [ ] **4. Realism**: unknown or perturbed pose (jointly optimize SE(3) and volume),
+  noise, scatter, and the domain gap between DRRs and real radiographs.
+- [ ] **5. Evaluation**: PSNR/SSIM; per-structure Dice and Chamfer/HD95 by running
+  TotalSegmentator on the reconstruction; a target-localization error as a proxy for
+  radiotherapy positioning; and a comparison with feed-forward baselines (X2CT-GAN-like).
