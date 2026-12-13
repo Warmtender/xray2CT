@@ -34,18 +34,29 @@ def render(drr: DRR, volume: torch.Tensor, source, target) -> torch.Tensor:
     return drr.reshape_transform(img, batch_size=source.shape[0])
 
 
-def reconstruct(drr: DRR, pose, observed: torch.Tensor, cfg: ReconConfig, log_every: int = 50):
-    """Returns the reconstructed volume and the loss history."""
+def inverse_softplus(mu: torch.Tensor, eps: float = 1e-4) -> torch.Tensor:
+    mu = mu.clamp_min(eps)
+    return mu + torch.log(-torch.expm1(-mu))
+
+
+def reconstruct(drr: DRR, pose, observed: torch.Tensor, cfg: ReconConfig, log_every: int = 50,
+                init: torch.Tensor | None = None, progress: bool = True):
+    """Returns the reconstructed volume and the loss history.
+
+    `init` (a density volume) replaces the uniform initialization; used for test-time refinement
+    of a network prediction.
+    """
     source, target = drr.detector(pose, None)
     scale = observed.pow(2).mean()
 
     # mu = softplus(theta) keeps attenuation non-negative with smooth gradients
-    theta0 = torch.log(torch.expm1(torch.tensor(cfg.init)))
-    theta = torch.full_like(drr.density, theta0.item()).requires_grad_(True)
+    if init is None:
+        init = torch.full_like(drr.density, cfg.init)
+    theta = inverse_softplus(init.detach().float()).requires_grad_(True)
     opt = torch.optim.Adam([theta], lr=cfg.lr)
 
     history = []
-    pbar = trange(cfg.iters, desc="recon", mininterval=10)
+    pbar = trange(cfg.iters, desc="recon", mininterval=10, disable=not progress)
     for it in pbar:
         opt.zero_grad()
         mu = F.softplus(theta)

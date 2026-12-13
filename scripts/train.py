@@ -25,9 +25,11 @@ import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
 
+from xray2ct.data import bone_density_threshold
 from xray2ct.dataset import CTBank, Projector
 from xray2ct.evaluation import load_labels, subject_metrics, summarize, write_rows
 from xray2ct.model import IMG_SCALE, XrayToCT
+from xray2ct.recon import ReconConfig, reconstruct
 
 
 def parse_args():
@@ -40,6 +42,8 @@ def parse_args():
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--lambda-proj", type=float, default=0.1)
+    p.add_argument("--bone-weight", type=float, default=0.0,
+                   help="extra L1 weight on voxels that are bone in the target (mu > 1.35)")
     p.add_argument("--rot-jitter", type=float, default=2.0, help="std of view rotation noise, degrees")
     p.add_argument("--trans-jitter", type=float, default=5.0, help="std of source translation noise, mm")
     p.add_argument("--noise", type=float, default=0.01, help="relative Gaussian noise on DRRs")
@@ -51,6 +55,10 @@ def parse_args():
     p.add_argument("--limit", type=int, help="subjects per split (debugging)")
     p.add_argument("--eval-only", action="store_true")
     p.add_argument("--eval-split", default="val")
+    p.add_argument("--refine-iters", type=int, default=0,
+                   help="eval only: test-time refinement of the prediction with DiffDRR (0 = off)")
+    p.add_argument("--refine-lr", type=float, default=0.01)
+    p.add_argument("--refine-tv", type=float, default=1e-3)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=0)
     return p.parse_args()
@@ -106,6 +114,12 @@ def validate(pipe, bank, out_png=None, max_subjects=None, return_rows=False):
         mu, fov = bank.mu[i : i + 1].float(), bank.fov[i : i + 1]
         imgs, pose = pipe.simulate(mu, train=False)
         pred = pipe.predict(imgs, pose)
+        if pipe.args.refine_iters > 0:
+            a = pipe.args
+            cfg = ReconConfig(iters=a.refine_iters, lr=a.refine_lr, lambda_tv=a.refine_tv)
+            with torch.enable_grad():
+                refined, _ = reconstruct(pipe.proj.drr, pose, imgs[0][:, None], cfg, init=pred[0], progress=False)
+            pred = refined[None]
         m = subject_metrics(pred[0], mu[0], fov[0], load_labels(pipe.args.data, bank.ids[i]))
         rows.append({"id": bank.ids[i]} | m)
         if i == 0 and out_png is not None:
@@ -156,10 +170,11 @@ def main():
     if args.eval_only:
         if (out / "best.pt").exists():
             pipe.model.load_state_dict(torch.load(out / "best.pt", map_location=args.device, weights_only=False)["model"])
-        m, rows = validate(pipe, val, out / f"eval_{args.eval_split}.png", return_rows=True)
-        write_rows(out / f"eval_{args.eval_split}_per_subject.csv", rows)
+        tag = args.eval_split + (f"_refine{args.refine_iters}" if args.refine_iters else "")
+        m, rows = validate(pipe, val, out / f"eval_{tag}.png", return_rows=True)
+        write_rows(out / f"eval_{tag}_per_subject.csv", rows)
         print(json.dumps(m, indent=2))
-        (out / f"eval_{args.eval_split}.json").write_text(json.dumps(m, indent=2))
+        (out / f"eval_{tag}.json").write_text(json.dumps(m, indent=2))
         return
 
     train = CTBank(args.data, "train", args.device, args.limit)
@@ -176,7 +191,8 @@ def main():
         _, mu, fov = train.sample(args.batch_size)
         imgs, pose = pipe.simulate(mu, train=True)
         pred = pipe.predict(imgs, pose)
-        loss_vol = (pred - mu).abs()[fov].mean()
+        weight = 1.0 + args.bone_weight * (mu > bone_density_threshold(None)).float()
+        loss_vol = ((pred - mu).abs() * weight)[fov].mean()
         loss = loss_vol
         loss_proj = torch.zeros(())
         if args.lambda_proj > 0:

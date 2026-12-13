@@ -11,7 +11,7 @@
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
-#SBATCH --time=24:00:00
+#SBATCH --time=03:00:00
 #SBATCH --output=slurm-%x-%j.out
 #SBATCH --signal=B:USR1@300          # warn 5 min before the time limit
 
