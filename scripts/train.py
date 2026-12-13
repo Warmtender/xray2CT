@@ -59,6 +59,10 @@ def parse_args():
                    help="eval only: test-time refinement of the prediction with DiffDRR (0 = off)")
     p.add_argument("--refine-lr", type=float, default=0.01)
     p.add_argument("--refine-tv", type=float, default=1e-3)
+    p.add_argument("--test-rot-err", type=float, default=0.0,
+                   help="eval: std of the unknown pose rotation error, degrees (the model is given the nominal pose)")
+    p.add_argument("--test-trans-err", type=float, default=0.0, help="eval: std of the unknown pose translation error, mm")
+    p.add_argument("--test-noise", type=float, default=0.0, help="eval: relative Gaussian noise on the radiographs")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=0)
     return p.parse_args()
@@ -82,13 +86,25 @@ class Pipeline:
         self.dtype = amp_dtype(args.device)
 
     def simulate(self, mu, train: bool):
+        """Render radiographs; return them with the pose the model is told.
+
+        Training: images and model share the jittered pose (augmentation).
+        Evaluation: images are rendered with a perturbed (true) pose, but the model only gets the
+        nominal pose, as with an imperfectly calibrated scanner. Defaults (0) give the ideal case.
+        """
         a = self.args
-        pose = self.proj.poses(mu.shape[0], a.rot_jitter if train else 0.0, a.trans_jitter if train else 0.0)
+        if train:
+            rot, trans, noise = a.rot_jitter, a.trans_jitter, a.noise
+        else:
+            rot, trans, noise = (getattr(a, k, 0.0) for k in ("test_rot_err", "test_trans_err", "test_noise"))
+        true_pose = self.proj.poses(mu.shape[0], rot, trans)
         with torch.no_grad():
-            imgs = self.proj(mu, pose)
-            if train and a.noise > 0:
-                imgs = imgs + a.noise * imgs.std() * torch.randn_like(imgs)
-        return imgs, pose
+            imgs = self.proj(mu, true_pose)
+            if noise > 0:
+                imgs = imgs + noise * imgs.std() * torch.randn_like(imgs)
+        if train:
+            return imgs, true_pose
+        return imgs, self.proj.poses(mu.shape[0])  # nominal (equals true_pose when rot = trans = 0)
 
     def predict(self, imgs, pose):
         b = imgs.shape[0]
@@ -171,6 +187,9 @@ def main():
         if (out / "best.pt").exists():
             pipe.model.load_state_dict(torch.load(out / "best.pt", map_location=args.device, weights_only=False)["model"])
         tag = args.eval_split + (f"_refine{args.refine_iters}" if args.refine_iters else "")
+        if args.test_rot_err or args.test_trans_err or args.test_noise:
+            tag += f"_rot{args.test_rot_err:g}_tr{args.test_trans_err:g}_noise{args.test_noise:g}"
+        torch.manual_seed(args.seed)  # same perturbation directions at every level: paired comparison
         m, rows = validate(pipe, val, out / f"eval_{tag}.png", return_rows=True)
         write_rows(out / f"eval_{tag}_per_subject.csv", rows)
         print(json.dumps(m, indent=2))
