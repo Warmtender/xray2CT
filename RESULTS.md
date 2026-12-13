@@ -107,6 +107,37 @@ The error grows monotonically with the std: the uncertainty ranks voxels correct
 over-confident in absolute terms: the std is smaller than the error in every decile, by a factor
 of about 50 in decile 1 and 1.2 in decile 10.
 
+## Robustness (`ff_bone4`, test)
+
+The radiographs are rendered with a perturbed pose, but the model is given the nominal pose
+(unknown geometry error, as with a miscalibrated system or patient motion). Each view gets an
+independent Gaussian error on its 3 rotation angles and 3 translations; same random directions at
+every level (`scripts/robustness.sh`, `scripts/plot_robustness.py`, figure
+`runs/ff_bone4/robustness_test.png`). Training used jitter of 2° / 5 mm, but with the true pose
+given to the model.
+
+| Pose error std (rot °, trans mm) | Noise | PSNR | SSIM | Bone Dice (labels) |
+|---|---|---|---|---|
+| 0, 0 | 0 | 26.24 ± 2.49 | 0.792 ± 0.066 | 0.281 ± 0.076 |
+| 1, 2.5 | 0 | 24.71 ± 2.29 | 0.741 ± 0.062 | 0.231 ± 0.062 |
+| 2, 5 | 0 | 22.92 ± 2.36 | 0.665 ± 0.074 | 0.168 ± 0.042 |
+| 4, 10 | 0 | 20.58 ± 2.47 | 0.555 ± 0.089 | 0.104 ± 0.032 |
+| 8, 20 | 0 | 18.13 ± 2.42 | 0.441 ± 0.089 | 0.065 ± 0.033 |
+| 0, 0 | 0.02 | 26.24 ± 2.49 | 0.791 ± 0.066 | 0.282 ± 0.075 |
+| 0, 0 | 0.05 | 26.20 ± 2.50 | 0.790 ± 0.067 | 0.286 ± 0.073 |
+| 0, 0 | 0.1 | 26.06 ± 2.51 | 0.784 ± 0.069 | 0.296 ± 0.071 |
+| 0, 0 | 0.2 | 25.62 ± 2.54 | 0.767 ± 0.075 | 0.311 ± 0.068 |
+
+- **Pose error is the main weakness.** 1° / 2.5 mm already costs 1.5 dB; 2° / 5 mm costs 3.3 dB
+  and 40 % of bone Dice. At 8° / 20 mm the network falls below baseline 0's clean score (18.84 dB).
+  The geometric lifting samples each view's features where the nominal pose projects each voxel;
+  a wrong pose misplaces them, and the two views no longer agree.
+- **Image noise is not a problem:** −0.6 dB at 20 % noise (20× the training level). Bone Dice
+  even rises slightly with noise; this is not better bone recovery but more voxels crossing the
+  fixed threshold, to be checked on the figure before interpreting.
+- Fix under test: train with `--pose-unknown` (render with the jittered pose, give the model the
+  nominal pose), so the network learns to tolerate geometry errors.
+
 ## Observations
 
 - With 2 views and no learned prior, the reconstruction cannot place anatomy in depth

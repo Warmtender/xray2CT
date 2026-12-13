@@ -79,7 +79,7 @@ def main():
     rows, all_std, all_err = [], [], []
     for i, sid in enumerate(bank.ids):
         mu, fov = bank.mu[i : i + 1].float(), bank.fov[i : i + 1]
-        imgs, pose = members[0].simulate(mu, train=False)  # deterministic: same for all members
+        imgs, pose, _ = members[0].simulate(mu, train=False)  # deterministic: same for all members
         preds = torch.stack([m.predict(imgs, pose)[0] for m in members])
         mean, std = preds.mean(0), preds.std(0)
         err = (mean - mu[0]).abs()

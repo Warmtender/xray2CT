@@ -47,6 +47,8 @@ def parse_args():
     p.add_argument("--rot-jitter", type=float, default=2.0, help="std of view rotation noise, degrees")
     p.add_argument("--trans-jitter", type=float, default=5.0, help="std of source translation noise, mm")
     p.add_argument("--noise", type=float, default=0.01, help="relative Gaussian noise on DRRs")
+    p.add_argument("--pose-unknown", action="store_true",
+                   help="train: give the model the nominal pose, not the jittered one used to render")
     p.add_argument("--width", type=int, default=32, help="network width")
     p.add_argument("--coarse", type=int, default=48, help="lifting grid size (output is 2x)")
     p.add_argument("--log-every", type=int, default=50)
@@ -88,7 +90,9 @@ class Pipeline:
     def simulate(self, mu, train: bool):
         """Render radiographs; return them with the pose the model is told.
 
-        Training: images and model share the jittered pose (augmentation).
+        Returns (imgs, pose given to the model, true pose used to render).
+        Training: the model gets the jittered pose (augmentation), or the nominal one with
+        --pose-unknown, so it learns to tolerate geometry errors.
         Evaluation: images are rendered with a perturbed (true) pose, but the model only gets the
         nominal pose, as with an imperfectly calibrated scanner. Defaults (0) give the ideal case.
         """
@@ -102,9 +106,9 @@ class Pipeline:
             imgs = self.proj(mu, true_pose)
             if noise > 0:
                 imgs = imgs + noise * imgs.std() * torch.randn_like(imgs)
-        if train:
-            return imgs, true_pose
-        return imgs, self.proj.poses(mu.shape[0])  # nominal (equals true_pose when rot = trans = 0)
+        nominal = self.proj.poses(mu.shape[0])  # equals true_pose when rot = trans = 0
+        known = train and not getattr(a, "pose_unknown", False)
+        return imgs, (true_pose if known else nominal), true_pose
 
     def predict(self, imgs, pose):
         b = imgs.shape[0]
@@ -128,7 +132,7 @@ def validate(pipe, bank, out_png=None, max_subjects=None, return_rows=False):
     n = len(bank) if max_subjects is None else min(len(bank), max_subjects)
     for i in range(n):
         mu, fov = bank.mu[i : i + 1].float(), bank.fov[i : i + 1]
-        imgs, pose = pipe.simulate(mu, train=False)
+        imgs, pose, _ = pipe.simulate(mu, train=False)
         pred = pipe.predict(imgs, pose)
         if pipe.args.refine_iters > 0:
             a = pipe.args
@@ -208,14 +212,14 @@ def main():
     t0, acc = time.time(), {"vol": 0.0, "proj": 0.0, "n": 0}
     while step < args.steps and not stop["flag"]:
         _, mu, fov = train.sample(args.batch_size)
-        imgs, pose = pipe.simulate(mu, train=True)
+        imgs, pose, true_pose = pipe.simulate(mu, train=True)
         pred = pipe.predict(imgs, pose)
         weight = 1.0 + args.bone_weight * (mu > bone_density_threshold(None)).float()
         loss_vol = ((pred - mu).abs() * weight)[fov].mean()
         loss = loss_vol
         loss_proj = torch.zeros(())
         if args.lambda_proj > 0:
-            loss_proj = (pipe.proj(pred, pose) - imgs).abs().mean() / IMG_SCALE
+            loss_proj = (pipe.proj(pred, true_pose) - imgs).abs().mean() / IMG_SCALE
             loss = loss + args.lambda_proj * loss_proj
         opt.zero_grad(set_to_none=True)
         scaler.scale(loss).backward()
