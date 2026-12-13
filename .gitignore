@@ -4,3 +4,6 @@ runs/
 data/
 *.nii.gz
 *.pt
+slurm-*.out
+*.log
+wget-log*
