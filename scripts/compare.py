@@ -1,0 +1,47 @@
+"""Results table across methods, with paired Wilcoxon tests against a reference method.
+
+    uv run python scripts/compare.py baseline0=runs/baseline0 approach1=runs/ff_v2 --split test
+"""
+
+import argparse
+import csv
+
+import numpy as np
+from scipy.stats import wilcoxon
+
+METRICS = ["psnr", "ssim", "dice_bone_thr", "dice_bone_labels"]
+
+
+def load(run_dir, split):
+    with open(f"{run_dir}/eval_{split}_per_subject.csv") as f:
+        return {r["id"]: {k: float(r[k]) for k in METRICS} for r in csv.DictReader(f)}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("runs", nargs="+", help="name=run_dir; the first one is the reference")
+    p.add_argument("--split", default="test")
+    args = p.parse_args()
+
+    runs = dict(r.split("=", 1) for r in args.runs)
+    data = {name: load(d, args.split) for name, d in runs.items()}
+    ids = sorted(set.intersection(*(set(v) for v in data.values())))
+    ref = next(iter(data))
+    print(f"{len(ids)} subjects common to all runs; p-values: paired Wilcoxon vs {ref}\n")
+
+    print(f"{'method':<14}" + "".join(f"{m:>26}" for m in METRICS))
+    for name, d in data.items():
+        cells = []
+        for m in METRICS:
+            x = np.array([d[i][m] for i in ids])
+            cell = f"{x.mean():.3f} ± {x.std():.3f}"
+            if name != ref:
+                y = np.array([data[ref][i][m] for i in ids])
+                pval = wilcoxon(x, y).pvalue if np.any(x != y) else 1.0
+                cell += f" (p={pval:.1g})"
+            cells.append(cell)
+        print(f"{name:<14}" + "".join(f"{c:>26}" for c in cells))
+
+
+if __name__ == "__main__":
+    main()

@@ -22,17 +22,12 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import torch
 import torch.nn.functional as F
 
-from xray2ct.data import bone_density_threshold
 from xray2ct.dataset import CTBank, Projector
-from xray2ct.labels import GROUPS
-from xray2ct.metrics import evaluate
+from xray2ct.evaluation import load_labels, subject_metrics, summarize, write_rows
 from xray2ct.model import IMG_SCALE, XrayToCT
-
-BONE_IDS = [i for i, (_, g, _) in GROUPS.items() if g in ("vertebrae", "ribs", "skeleton")]
 
 
 def parse_args():
@@ -103,26 +98,20 @@ def save_ckpt(path, pipe, opt, scaler, step, best):
 
 
 @torch.no_grad()
-def validate(pipe, bank, out_png=None, max_subjects=None):
+def validate(pipe, bank, out_png=None, max_subjects=None, return_rows=False):
     pipe.model.eval()
-    thr = bone_density_threshold(None)
     rows = []
     n = len(bank) if max_subjects is None else min(len(bank), max_subjects)
-    torch.manual_seed(1234)  # same poses every validation
     for i in range(n):
         mu, fov = bank.mu[i : i + 1].float(), bank.fov[i : i + 1]
         imgs, pose = pipe.simulate(mu, train=False)
-        pred = pipe.predict(imgs, pose) * fov
-        labels = torch.load(Path(pipe.args.data) / f"{bank.ids[i]}.pt", weights_only=False)["labels"]
-        m = evaluate(pred[0], (mu * fov)[0], torch.isin(labels, torch.tensor(BONE_IDS)), thr)
-        rows.append(m)
+        pred = pipe.predict(imgs, pose)
+        m = subject_metrics(pred[0], mu[0], fov[0], load_labels(pipe.args.data, bank.ids[i]))
+        rows.append({"id": bank.ids[i]} | m)
         if i == 0 and out_png is not None:
-            save_figure(out_png, imgs[0], mu[0], pred[0])
+            save_figure(out_png, imgs[0], mu[0], (pred * fov)[0])
     pipe.model.train()
-    keys = rows[0].keys()
-    mean = {k: float(np.mean([r[k] for r in rows])) for k in keys}
-    std = {f"{k}_std": float(np.std([r[k] for r in rows])) for k in keys}
-    return mean | std | {"n": n}
+    return (summarize(rows), rows) if return_rows else summarize(rows)
 
 
 def save_figure(path, imgs, gt, pred):
@@ -167,7 +156,8 @@ def main():
     if args.eval_only:
         if (out / "best.pt").exists():
             pipe.model.load_state_dict(torch.load(out / "best.pt", map_location=args.device, weights_only=False)["model"])
-        m = validate(pipe, val, out / f"eval_{args.eval_split}.png")
+        m, rows = validate(pipe, val, out / f"eval_{args.eval_split}.png", return_rows=True)
+        write_rows(out / f"eval_{args.eval_split}_per_subject.csv", rows)
         print(json.dumps(m, indent=2))
         (out / f"eval_{args.eval_split}.json").write_text(json.dumps(m, indent=2))
         return
@@ -207,6 +197,10 @@ def main():
         if step % args.log_every == 0:
             rec = {"step": step, "loss_vol": acc["vol"] / acc["n"], "loss_proj": acc["proj"] / acc["n"],
                    "lr": sched.get_last_lr()[0], "s_per_step": (time.time() - t0) / acc["n"]}
+            if args.device == "cuda":
+                free, total = torch.cuda.mem_get_info()
+                rec["gpu_mem_peak_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
+                rec["gpu_mem_total_gb"] = round(total / 1e9, 1)
             print(json.dumps(rec), flush=True)
             log.write(json.dumps(rec) + "\n")
             log.flush()
