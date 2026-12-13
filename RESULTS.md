@@ -25,10 +25,38 @@ evaluated with the same protocol are comparable.
 | Method | PSNR (dB) | SSIM | Bone Dice (HU thr.) | Bone Dice (labels) |
 |---|---|---|---|---|
 | Baseline 0: voxel optimization + TV, no prior | 18.84 ± 2.47 | 0.404 ± 0.103 | 0.001 ± 0.006 | 0.000 ± 0.002 |
-| Approach 1: feed-forward network | **26.15 ± 2.48** | **0.783 ± 0.063** | **0.241 ± 0.115** | **0.109 ± 0.053** |
-| *p-value vs baseline 0* | *9×10⁻¹⁰* | *9×10⁻¹⁰* | *9×10⁻¹⁰* | *9×10⁻¹⁰* |
+| Approach 1: feed-forward network | 26.15 ± 2.48 | 0.783 ± 0.063 | 0.241 ± 0.115 | 0.109 ± 0.053 |
+| Approach 1 + bone-weighted loss | 26.24 ± 2.49 | 0.792 ± 0.066 | 0.392 ± 0.102 | **0.281 ± 0.076** |
+| Approach 1 + bone loss, ensemble of 3 | **26.86 ± 2.49** | **0.807 ± 0.061** | **0.397 ± 0.111** | 0.238 ± 0.082 |
 
-Approach 1 is better than baseline 0 on every test patient, for every metric.
+Every learned method beats baseline 0 on every test patient, for every metric (p = 9×10⁻¹⁰, the
+smallest attainable value).
+
+**Pairwise tests between learned methods** (paired Wilcoxon, test, n = 31):
+
+| Comparison | Δ PSNR | Δ SSIM | Δ Dice (HU thr.) | Δ Dice (labels) |
+|---|---|---|---|---|
+| Bone loss vs approach 1 | +0.09 (p = 0.4) | +0.009 (p = 0.007) | **+0.151 (p = 5×10⁻⁹)** | **+0.172 (p = 9×10⁻¹⁰)** |
+| Ensemble vs bone loss | **+0.63 (p = 9×10⁻¹⁰)** | **+0.015 (p = 9×10⁻¹⁰)** | +0.005 (p = 0.2) | **−0.043 (p = 9×10⁻¹⁰)** |
+| Refinement (25 it.) vs bone loss | +0.05 (p = 0.007) | **−0.007 (p = 3×10⁻⁹)** | −0.003 (p = 0.6) | **−0.020 (p = 0.001)** |
+
+## Test-time refinement (`ff_bone4`)
+
+The network output initializes baseline 0's optimization (DiffDRR data term on the 2 input views
++ TV, Adam lr 0.01, λ_TV = 10⁻³), run for N iterations.
+
+Val (29 patients), to choose N:
+
+| N | PSNR | SSIM | Dice (HU thr.) | Dice (labels) |
+|---|---|---|---|---|
+| 0 | 27.07 | **0.807** | 0.368 | **0.239** |
+| 25 | 27.13 | 0.800 | 0.374 | 0.215 |
+| 50 | 27.16 | 0.800 | 0.378 | 0.211 |
+| 100 | **27.21** | 0.801 | 0.378 | 0.197 |
+
+PSNR rises by at most 0.14 dB while bone Dice (labels) falls with every iteration. On test,
+N = 25 confirms it: +0.05 dB PSNR, −0.007 SSIM, −0.020 bone Dice (labels). Refinement is not
+used in the final method.
 
 ### Run details
 
@@ -47,6 +75,38 @@ val yet.
 - Checkpoint: `best.pt` (best val PSNR, 27.0 dB). At the last step, val (29 patients):
   PSNR 26.90 ± 3.03, SSIM 0.803 ± 0.086, bone Dice 0.287 / 0.115.
 
+**Approach 1 + bone-weighted loss** (run `runs/ff_bone4`, code `52e2661`): same model, loss
+weight `1 + 4 × (μ > 1.35)` on bone voxels. Batch 8, max lr 4×10⁻⁴, 25,000 steps (same number of
+samples as `ff_v2`), 1 × H100 NVL, 0.123 s/step, about 51 min, 12.2 GB. Best val PSNR 27.07 dB.
+Caveat: batch size and lr changed together with the loss, so the gain is not attributed to the bone
+weight alone (no `ff_bs8` ablation).
+
+**Ensemble:** `ff_bone4` (seed 0) + `runs/ffb_s1` + `runs/ffb_s2`, identical settings, seeds 1
+and 2, trained on quarter H100 slices. Prediction = mean of the 3 members; uncertainty = voxelwise
+std across members (`scripts/eval_ensemble.py`, `runs/ensemble3`).
+
+## Uncertainty calibration (ensemble of 3, test)
+
+Spearman correlation between voxelwise std and absolute error: **0.68 ± 0.08** (per patient,
+200k voxels each). Mean std 0.037 μ/μ_water.
+
+| Std decile | Mean std | Mean \|error\| |
+|---|---|---|
+| 1 | 0.0002 | 0.010 |
+| 2 | 0.0015 | 0.020 |
+| 3 | 0.0040 | 0.032 |
+| 4 | 0.0070 | 0.042 |
+| 5 | 0.0108 | 0.051 |
+| 6 | 0.0158 | 0.060 |
+| 7 | 0.0232 | 0.073 |
+| 8 | 0.0361 | 0.094 |
+| 9 | 0.0670 | 0.142 |
+| 10 | 0.2080 | 0.258 |
+
+The error grows monotonically with the std: the uncertainty ranks voxels correctly. It is
+over-confident in absolute terms: the std is smaller than the error in every decile, by a factor
+of about 50 in decile 1 and 1.2 in decile 10.
+
 ## Observations
 
 - With 2 views and no learned prior, the reconstruction cannot place anatomy in depth
@@ -54,9 +114,21 @@ val yet.
 - Approach 1 still produces blurred bones (bone Dice 0.11–0.24): L1 regression returns an average
   over plausible depths, which never exceeds the bone threshold for thin structures such as ribs.
 - Test is about 0.8 dB below val, consistent with `best.pt` being selected on val.
+- The bone-weighted loss raises bone Dice (labels) from 0.11 to 0.28 (p = 9×10⁻¹⁰); PSNR is
+  unchanged (p = 0.4) and SSIM slightly better (p = 0.007).
+- Ensembling gains +0.6 dB PSNR and +0.015 SSIM on every patient, but lowers bone Dice (labels)
+  from 0.28 to 0.24, also on every patient:
+  averaging 3 predictions that place thin bones (ribs) at slightly different positions smooths
+  them below the bone threshold. Averaging helps intensity metrics and hurts threshold metrics.
+- Test-time refinement does not help: the network already matches the 2 projections (its loss
+  includes projection consistency), so the remaining error lies along the rays, where 2 views give
+  no gradient. Meanwhile TV, with nothing holding the learned shape, smooths thin bones below the
+  threshold. A learned prior inside the refinement (approach 2) is what is missing.
+- With 3 members, the std underestimates the error: a deep ensemble only sees the disagreement
+  between models, not the error they share (all members miss the same depth ambiguity).
 
 ## Open items
 
 - Tune baseline 0 on val (iterations, λ_TV) before final reporting.
-- Approach 1 variants: bone-weighted loss, wider network, larger batch, test-time refinement.
+- Recalibrate the std (single scale factor fitted on val) and report calibration on test.
 - Approach 2: diffusion prior + DiffDRR-guided posterior sampling, with uncertainty.
