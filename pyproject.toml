@@ -12,6 +12,7 @@ dependencies = [
     "matplotlib",
     "scikit-image",
     "tqdm",
+    "pydicom>=3.0.2",
 ]
 
 [project.optional-dependencies]

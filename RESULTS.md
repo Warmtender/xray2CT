@@ -284,3 +284,40 @@ Test, all methods (PSNR / bone Dice labels; p: paired Wilcoxon on PSNR vs no cor
 - Tune baseline 0 on val (iterations, λ_TV) before final reporting.
 - Recalibrate the std (single scale factor fitted on val) and report calibration on test.
 - Approach 2: diffusion prior + DiffDRR-guided posterior sampling, with uncertainty.
+
+---
+
+# Phase 2: radiotherapy setting (planning CT + 2 kV radiographs)
+
+Goal: from the patient's planning CT and 2 kV radiographs of the treatment day, estimate the
+treatment-day anatomy, in particular the tumor position (mm). Script: `scripts/rt_eval.py`.
+
+## Synthetic protocol
+
+Per patient (seeded, identical for every method): planning CT = preprocessed CT + a synthetic lung
+tumor (soft-tissue sphere, radius 8–15 mm, ≥ 1 radius inside the lung). Treatment day = planning
+CT warped by a known field: rigid setup error (rotation std 1°, translation std 5 mm per axis) +
+breathing (superior-inferior amplitude std 6 mm, largest at the diaphragm, zero at the lung apex,
+spine still, 0.3× anterior chest-wall motion) + smooth random residual (std 2 mm on a 4³ control
+grid). Radiographs: 2 DRRs (AP + lateral, calibrated nominal geometry), 1 % noise.
+Estimation from planning CT + radiographs only, by 2D/3D registration through DiffDRR (NCC at 2
+scales, Adam, 200 iterations per stage, Gaussian priors, weight 0.01):
+- **rigid** (M0, current clinical practice): 6 parameters;
+- **motion**: rigid + 1 breathing amplitude along the patient's motion model (from a 4D planning
+  CT in practice);
+- **deform** (M1): rigid, then rigid + 5³ control grid (381 parameters, prior std 3 mm).
+The simulated breathing is not exactly representable by the deform model (no inverse crime on
+the deformation). The same DRR renderer simulates and registers (inverse crime on the physics,
+to be tested).
+
+## Val (29 patients, 2026-12-14)
+
+| Method | Tumor error (mm) | Field error, lungs (mm) | Field error, vertebrae (mm) | Tumor Dice |
+|---|---|---|---|---|
+| No correction | 8.93 ± 3.25 | 8.57 ± 2.86 | 8.21 ± 2.93 | 0.45 ± 0.18 |
+| Rigid (M0) | 2.68 ± 1.54 | 2.70 ± 0.58 | 2.18 ± 0.54 | 0.81 ± 0.11 |
+| Rigid + breathing model | 2.22 ± 1.33 | 2.33 ± 0.46 | 2.03 ± 0.48 | 0.84 ± 0.11 |
+| **Deformable (M1)** | **1.00 ± 0.67** | **1.24 ± 0.26** | **1.13 ± 0.34** | **0.91 ± 0.07** |
+
+All methods beat no correction on every patient (p = 4×10⁻⁹, n = 29). The deformable model
+reduces the tumor error 2.7× compared with rigid registration. Not tuned yet; test not run.
