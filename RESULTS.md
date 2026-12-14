@@ -135,8 +135,38 @@ given to the model.
 - **Image noise is not a problem:** −0.6 dB at 20 % noise (20× the training level). Bone Dice
   even rises slightly with noise; this is not better bone recovery but more voxels crossing the
   fixed threshold, to be checked on the figure before interpreting.
-- Fix under test: train with `--pose-unknown` (render with the jittered pose, give the model the
-  nominal pose), so the network learns to tolerate geometry errors.
+
+### Training with unknown pose (`runs/ff_poseunk`)
+
+Same settings as `ff_bone4`, but `--pose-unknown --rot-jitter 4 --trans-jitter 10`: radiographs
+rendered with the jittered pose, model given the nominal pose (projection loss still uses the true
+pose). Half H100, 0.26 s/step, 25,000 steps. Val at the last step: PSNR 23.78, bone Dice 0.140.
+
+| Pose error std (rot °, trans mm) | PSNR | SSIM | Bone Dice (labels) |
+|---|---|---|---|
+| 0, 0 | 23.37 ± 2.26 | 0.662 ± 0.082 | 0.050 ± 0.032 |
+| 1, 2.5 | 23.35 ± 2.28 | 0.661 ± 0.081 | 0.048 ± 0.032 |
+| 2, 5 | 23.28 ± 2.33 | 0.658 ± 0.082 | 0.046 ± 0.031 |
+| 4, 10 | 22.96 ± 2.41 | 0.646 ± 0.083 | 0.041 ± 0.030 |
+| 8, 20 | 21.66 ± 2.45 | 0.594 ± 0.082 | 0.035 ± 0.034 |
+
+Image noise up to 0.2: no effect (PSNR 23.35, bone Dice 0.049).
+
+Paired comparison with `ff_bone4` (Wilcoxon, n = 31):
+
+| Pose error | Δ PSNR | Δ SSIM | Δ Bone Dice (labels) |
+|---|---|---|---|
+| 0 | −2.87 (p = 9×10⁻¹⁰) | −0.130 (p = 9×10⁻¹⁰) | −0.231 (p = 9×10⁻¹⁰) |
+| 2°, 5 mm | +0.35 (p = 0.2) | −0.007 (p = 0.5) | −0.122 (p = 9×10⁻¹⁰) |
+| 4°, 10 mm | +2.37 (p = 2×10⁻⁸) | +0.091 (p = 2×10⁻⁷) | −0.063 (p = 3×10⁻⁹) |
+
+- Tolerating the error works for intensities: the curve is almost flat (−1.7 dB at 8° vs −8.1 dB
+  for `ff_bone4`), and it overtakes `ff_bone4` beyond about 2°.
+- It costs the bones at every level: bone Dice 0.05, below `ff_bone4` even at 4° error. Without
+  the true pose, the same radiographs are compatible with several volumes, and the L1 regression
+  returns their average: a blurred CT where thin bones vanish.
+- Conclusion: geometry errors should be **estimated, not tolerated**. Next: test-time pose
+  estimation by 2D/3D registration with DiffDRR, then prediction with the precise `ff_bone4`.
 
 ## Observations
 

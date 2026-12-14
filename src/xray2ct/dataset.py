@@ -52,8 +52,8 @@ class Projector(torch.nn.Module):
         self.drr = DRR(load_processed(template), sdd=SDD, height=det_size, delx=det_spacing)
         self.n_views, self.arc = n_views, arc_deg
 
-    def poses(self, batch_size: int, rot_jitter_deg=0.0, trans_jitter_mm=0.0):
-        """(B*K) poses: views spread over the arc, each perturbed independently."""
+    def nominal_params(self, batch_size: int):
+        """Nominal pose parameters: Euler angles (B, K, 3) in radians (ZXY), translations (B, K, 3) in mm."""
         device = self.drr.device
         k = self.n_views
         base = torch.linspace(0.0, math.radians(self.arc), k, device=device) if k > 1 else torch.zeros(1, device=device)
@@ -61,9 +61,19 @@ class Projector(torch.nn.Module):
         rot[..., 0] = base
         trans = torch.zeros(batch_size, k, 3, device=device)
         trans[..., 1] = SOURCE_DISTANCE
+        return rot, trans
+
+    @staticmethod
+    def to_pose(rot: torch.Tensor, trans: torch.Tensor):
+        """Pose parameters (..., 3), (..., 3) -> DiffDRR rigid transform with one entry per view."""
+        return convert(rot.reshape(-1, 3), trans.reshape(-1, 3), parameterization="euler_angles", convention="ZXY")
+
+    def poses(self, batch_size: int, rot_jitter_deg=0.0, trans_jitter_mm=0.0):
+        """(B*K) poses: views spread over the arc, each perturbed independently."""
+        rot, trans = self.nominal_params(batch_size)
         rot = rot + math.radians(rot_jitter_deg) * torch.randn_like(rot)
         trans = trans + trans_jitter_mm * torch.randn_like(trans)
-        return convert(rot.view(-1, 3), trans.view(-1, 3), parameterization="euler_angles", convention="ZXY")
+        return self.to_pose(rot, trans)
 
     def forward(self, mu: torch.Tensor, pose) -> torch.Tensor:
         """mu (B, N, N, N), pose with B*K entries -> images (B, K, H, W)."""
