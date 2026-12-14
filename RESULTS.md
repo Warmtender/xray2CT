@@ -168,6 +168,39 @@ Paired comparison with `ff_bone4` (Wilcoxon, n = 31):
 - Conclusion: geometry errors should be **estimated, not tolerated**. Next: test-time pose
   estimation by 2D/3D registration with DiffDRR, then prediction with the precise `ff_bone4`.
 
+### Test-time pose estimation (`scripts/eval_posecorr.py`)
+
+**Registration to a coarse volume** (`--mode register`): predict a volume with `ff_poseunk` at the
+current pose estimate, optimize the 6 pose parameters of each view (Adam, 150 iterations, lr 0.1,
+cosine decay) so that its DRRs match the radiographs (NCC at 2 scales), 2 rounds; final volume
+from `ff_bone4` at the estimated pose. **Oracle:** `ff_bone4` at the true pose.
+
+| Pose error | Method | PSNR | SSIM | Bone Dice (labels) |
+|---|---|---|---|---|
+| 2°, 5 mm | no correction | **22.92** | **0.665** | **0.168** |
+| | registration | 22.05 (p = 0.009) | 0.624 (p = 0.02) | 0.148 (p = 0.02) |
+| | oracle | 26.16 | 0.790 | 0.279 |
+| 4°, 10 mm | no correction | 20.58 | 0.555 | 0.104 |
+| | registration | **21.91** (p = 0.001) | **0.614** (p = 0.001) | **0.147** (p = 2×10⁻⁴) |
+| | oracle | 25.85 | 0.778 | 0.271 |
+| 8°, 20 mm | no correction | 18.13 | 0.441 | 0.065 |
+| | registration | **21.31** (p = 5×10⁻⁹) | **0.586** (p = 2×10⁻⁸) | **0.124** (p = 2×10⁻⁷) |
+| | oracle | 24.63 | 0.735 | 0.238 |
+
+(p: paired Wilcoxon vs no correction, n = 31.)
+
+- Registration helps for large errors (+1.3 dB at 4°, +3.2 dB at 8°, bone Dice ×1.9 at 8°) but
+  hurts at 2° (−0.9 dB). Its result barely depends on the initial error (21.3–22.0 dB): it
+  converges to a residual pose error of its own, larger than a 2° error. Likely cause: the coarse
+  volume is predicted from the same radiographs at the nominal pose, so it partly matches them
+  there already (circularity; NCC 0.985 before registration on 3 patients).
+- Compared with tolerance (`ff_poseunk`, 23.3 / 23.0 / 21.7 dB), it has lower PSNR but 3× the bone
+  Dice (0.15 vs 0.05): it keeps the sharp model.
+- The oracle stays far above (24.6–26.2 dB): the remaining gap is pose-estimation error. The oracle
+  itself drops at 8° because such poses are outside `ff_bone4`'s training jitter (2°).
+- Under test: `--mode selfcons`, which optimizes the pose through `ff_bone4` itself so that its
+  prediction reprojects onto both radiographs (no coarse volume, no circularity).
+
 ## Observations
 
 - With 2 views and no learned prior, the reconstruction cannot place anatomy in depth
