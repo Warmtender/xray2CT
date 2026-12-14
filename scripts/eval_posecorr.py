@@ -12,6 +12,9 @@ scripts/robustness.sh, so results pair with it). Per patient:
 that its own prediction reprojects onto both radiographs (at a wrong pose the two views disagree).
 Registering to a volume predicted from the same images at the nominal pose (mode register) is
 circular: that volume already matches the images at the nominal pose.
+--mode hybrid chains both: registration (wide capture range, biased) then self-consistency (precise,
+local). --prior-weight adds a Gaussian prior on the pose correction (std = the assumed calibration
+accuracy, by default the injected error std), to tune on val.
 --mode nominal (fine model, nominal pose: no correction) and --mode oracle (fine model, true
 pose: upper bound) give the reference rows. Every mode logs the self-consistency at the nominal
 and at the true pose (sc_nominal, sc_true): selfcons can only work if sc_true > sc_nominal.
@@ -65,22 +68,38 @@ def similarity(drr, img):
     return 0.5 * (ncc(drr, img) + ncc(lo(drr), lo(img))).mean()
 
 
-def register(proj, volume, imgs, rot, trans, iters, lr):
-    """Optimize per-view corrections of (rot, trans) (1, K, 3) so DRR(volume) matches imgs (K, H, W)."""
+def optimize_pose(objective, rot, trans, iters, lr, prior=None):
+    """Maximize objective(rot, trans) over per-view corrections, from (rot, trans) (1, K, 3).
+
+    prior = (nom_rot, nom_trans, sigma_rot_deg, sigma_trans_mm, weight): adds
+    weight * mean(((pose - nominal) / sigma)^2) / 2, a Gaussian prior on the calibration error
+    that stops the optimizer drifting away when the nominal pose is already good.
+    """
     delta = torch.zeros(*rot.shape[:-1], 6, device=rot.device, requires_grad=True)
     opt = torch.optim.Adam([delta], lr=lr)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, iters)
-    vol = volume.detach()[None]
     for _ in range(iters):
         r = rot + torch.deg2rad(delta[..., :3])
         t = trans + TRANS_UNIT * delta[..., 3:]
-        loss = 1 - similarity(proj(vol, proj.to_pose(r, t))[0], imgs)
+        sim = objective(r, t)
+        loss = 1 - sim
+        if prior is not None:
+            nom_r, nom_t, s_rot, s_trans, w = prior
+            z = torch.cat([torch.rad2deg(r - nom_r) / s_rot, (t - nom_t) / s_trans], -1)
+            loss = loss + w * 0.5 * z.square().mean()
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
         sched.step()
     with torch.no_grad():
-        return rot + torch.deg2rad(delta[..., :3]), trans + TRANS_UNIT * delta[..., 3:], 1 - loss.item()
+        return rot + torch.deg2rad(delta[..., :3]), trans + TRANS_UNIT * delta[..., 3:], sim.item()
+
+
+def register(proj, volume, imgs, rot, trans, iters, lr, prior=None):
+    """Pose such that DRRs of a fixed volume match the radiographs imgs (K, H, W)."""
+    vol = volume.detach()[None]
+    return optimize_pose(lambda r, t: similarity(proj(vol, proj.to_pose(r, t))[0], imgs),
+                         rot, trans, iters, lr, prior)
 
 
 def self_consistency(pipe, imgs, rot, trans):
@@ -90,19 +109,9 @@ def self_consistency(pipe, imgs, rot, trans):
     return similarity(pipe.proj(pred, pose)[0], imgs[0])
 
 
-def register_selfcons(pipe, imgs, rot, trans, iters, lr):
-    """Optimize per-view pose corrections through the network: maximize self-consistency."""
-    delta = torch.zeros(*rot.shape[:-1], 6, device=rot.device, requires_grad=True)
-    opt = torch.optim.Adam([delta], lr=lr)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, iters)
-    for _ in range(iters):
-        sim = self_consistency(pipe, imgs, rot + torch.deg2rad(delta[..., :3]), trans + TRANS_UNIT * delta[..., 3:])
-        opt.zero_grad(set_to_none=True)
-        (1 - sim).backward()
-        opt.step()
-        sched.step()
-    with torch.no_grad():
-        return rot + torch.deg2rad(delta[..., :3]), trans + TRANS_UNIT * delta[..., 3:], sim.item()
+def register_selfcons(pipe, imgs, rot, trans, iters, lr, prior=None):
+    """Pose such that the network's prediction reprojects onto both radiographs."""
+    return optimize_pose(lambda r, t: self_consistency(pipe, imgs, r, t), rot, trans, iters, lr, prior)
 
 
 def pose_errors(rot, trans, true_rot, true_trans):
@@ -114,12 +123,15 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--coarse", default="runs/ff_poseunk", help="pose-tolerant run, used for registration")
     p.add_argument("--fine", default="runs/ff_bone4", help="precise run, used for the final volume")
-    p.add_argument("--mode", choices=["selfcons", "register", "nominal", "oracle"], default="selfcons")
+    p.add_argument("--mode", choices=["hybrid", "selfcons", "register", "nominal", "oracle"], default="selfcons")
     p.add_argument("--data", default="data/processed")
     p.add_argument("--split", default="test")
     p.add_argument("--test-rot-err", type=float, default=4.0)
     p.add_argument("--test-trans-err", type=float, default=10.0)
-    p.add_argument("--rounds", type=int, default=2, help="register mode only")
+    p.add_argument("--rounds", type=int, default=2, help="register / hybrid: registration rounds")
+    p.add_argument("--prior-weight", type=float, default=0.0, help="Gaussian pose prior weight (0 = off)")
+    p.add_argument("--prior-rot", type=float, help="prior std of the rotation error, degrees (default: --test-rot-err)")
+    p.add_argument("--prior-trans", type=float, help="prior std of the translation error, mm (default: --test-trans-err)")
     p.add_argument("--reg-iters", type=int, default=150)
     p.add_argument("--reg-lr", type=float, default=0.1)
     p.add_argument("--out", default="runs/posecorr", help="mode selfcons; other modes append _<mode>")
@@ -128,12 +140,13 @@ def main():
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = p.parse_args()
 
-    out = Path(args.out) if args.mode == "selfcons" else Path(f"{args.out}_{args.mode}")
+    out = args.out if args.mode == "selfcons" else f"{args.out}_{args.mode}"
+    out = Path(out + (f"_prior{args.prior_weight:g}" if args.prior_weight else ""))
     out.mkdir(parents=True, exist_ok=True)
     bank = CTBank(args.data, args.split, args.device, args.limit)
     fine = load_pipe(args.fine, bank.template, args.device)
     fine.model.requires_grad_(False)
-    coarse = load_pipe(args.coarse, bank.template, args.device) if args.mode == "register" else None
+    coarse = load_pipe(args.coarse, bank.template, args.device) if args.mode in ("register", "hybrid") else None
     proj = fine.proj
 
     torch.manual_seed(args.seed)  # same perturbations as train.py --eval-only --test-rot-err ...
@@ -152,17 +165,21 @@ def main():
         with torch.no_grad():
             sc_nom = self_consistency(fine, imgs, nom_rot, nom_trans).item()
             sc_true = self_consistency(fine, imgs, true_rot, true_trans).item()
+        prior = None
+        if args.prior_weight:
+            prior = (nom_rot, nom_trans, args.prior_rot or args.test_rot_err,
+                     args.prior_trans or args.test_trans_err, args.prior_weight)
         if args.mode == "oracle":
             rot, trans = true_rot, true_trans
-        elif args.mode == "register":
+        if args.mode in ("register", "hybrid"):
             for _ in range(args.rounds):
                 with torch.no_grad():
                     vol = coarse.predict(imgs, proj.to_pose(rot, trans))[0]
                 with torch.enable_grad():
-                    rot, trans, sim = register(proj, vol, imgs[0], rot, trans, args.reg_iters, args.reg_lr)
-        elif args.mode == "selfcons":
+                    rot, trans, sim = register(proj, vol, imgs[0], rot, trans, args.reg_iters, args.reg_lr, prior)
+        if args.mode in ("selfcons", "hybrid"):
             with torch.enable_grad():
-                rot, trans, sim = register_selfcons(fine, imgs, rot, trans, args.reg_iters, args.reg_lr)
+                rot, trans, sim = register_selfcons(fine, imgs, rot, trans, args.reg_iters, args.reg_lr, prior)
         with torch.no_grad():
             pred = fine.predict(imgs, proj.to_pose(rot, trans))
         m = subject_metrics(pred[0], mu[0], fov[0], load_labels(args.data, sid))

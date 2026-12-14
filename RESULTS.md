@@ -198,8 +198,41 @@ from `ff_bone4` at the estimated pose. **Oracle:** `ff_bone4` at the true pose.
   Dice (0.15 vs 0.05): it keeps the sharp model.
 - The oracle stays far above (24.6–26.2 dB): the remaining gap is pose-estimation error. The oracle
   itself drops at 8° because such poses are outside `ff_bone4`'s training jitter (2°).
-- Under test: `--mode selfcons`, which optimizes the pose through `ff_bone4` itself so that its
-  prediction reprojects onto both radiographs (no coarse volume, no circularity).
+
+**Self-consistency** (`--mode selfcons`): optimize the pose of each view through `ff_bone4` itself
+(Adam, 150 iterations, lr 0.1), so that its prediction reprojects onto both radiographs (NCC at
+2 scales); gradients flow through DiffDRR, the network and the feature sampling. On 5 patients the
+true pose always had higher self-consistency than the nominal one (e.g. 0.998 vs 0.983).
+
+All four pose-error levels (PSNR / bone Dice labels; p: paired Wilcoxon vs no correction, n = 31):
+
+| Pose error | No correction | Registration | Self-consistency | Oracle |
+|---|---|---|---|---|
+| 1°, 2.5 mm | **24.71** / **0.231** | 22.07 / 0.146 (p = 9×10⁻¹⁰) | 23.77 / 0.209 (p = 0.001) | 26.24 / 0.280 |
+| 2°, 5 mm | 22.92 / 0.168 | 22.05 / 0.148 (p = 0.009) | **23.06** / **0.185** (p = 0.7) | 26.16 / 0.279 |
+| 4°, 10 mm | 20.58 / 0.104 | **21.91** / **0.147** (p = 0.001) | 21.26 / 0.136 (p = 0.004) | 25.85 / 0.271 |
+| 8°, 20 mm | 18.13 / 0.065 | **21.31** / **0.124** (p = 5×10⁻⁹) | 18.51 / 0.080 (p = 0.1) | 24.63 / 0.238 |
+
+Mean absolute pose error per parameter, before → after (rotation °, translation mm):
+
+| Pose error std | Registration | Self-consistency |
+|---|---|---|
+| 1°, 2.5 mm | 0.75 → 2.39, 1.9 → 9.1 | 0.75 → 1.06, 1.9 → 3.8 |
+| 2°, 5 mm | 1.49 → 2.45, 3.9 → 9.2 | 1.49 → 1.33, 3.9 → 4.1 |
+| 4°, 10 mm | 2.98 → 2.62, 7.7 → 9.5 | 2.98 → 2.19, 7.7 → 6.7 |
+| 8°, 20 mm | 5.96 → 3.57, 15.4 → 10.3 | 5.96 → 4.83, 15.4 → 14.2 |
+
+- **Registration has a wide capture range but a bias:** whatever the start, it ends near 2.5° /
+  9–10 mm. This fixed point confirms the circularity: the coarse volume carries part of the
+  nominal-pose error. Useful only when the error is larger than its bias (≥ 4°).
+- **Self-consistency is more precise but local:** it ends near 1–1.3° from small errors, but
+  removes only ~20 % of large errors (local optima of a narrow objective). Common translations of
+  both views are not observable (they shift the whole scene consistently): translation error stays.
+- Neither beats doing nothing below 2°. Pose error per parameter does not fully predict
+  reconstruction quality: a motion common to both views mostly shifts the volume.
+- The two are complementary (wide capture vs precision): registration then self-consistency, with
+  a Gaussian prior on the pose correction to stop drifting from small errors, is the natural next
+  step.
 
 ## Observations
 
