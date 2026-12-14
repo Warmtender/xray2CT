@@ -7,7 +7,7 @@ from skimage.metrics import structural_similarity
 
 def psnr(pred: torch.Tensor, gt: torch.Tensor) -> float:
     mse = torch.mean((pred - gt) ** 2).item()
-    return 10 * np.log10(gt.max().item() ** 2 / mse)
+    return float("inf") if mse == 0 else 10 * np.log10(gt.max().item() ** 2 / mse)
 
 
 def ssim3d(pred: torch.Tensor, gt: torch.Tensor) -> float:

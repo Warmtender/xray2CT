@@ -230,9 +230,34 @@ Mean absolute pose error per parameter, before → after (rotation °, translati
   both views are not observable (they shift the whole scene consistently): translation error stays.
 - Neither beats doing nothing below 2°. Pose error per parameter does not fully predict
   reconstruction quality: a motion common to both views mostly shifts the volume.
-- The two are complementary (wide capture vs precision): registration then self-consistency, with
-  a Gaussian prior on the pose correction to stop drifting from small errors, is the natural next
-  step.
+- The two are complementary (wide capture vs precision), hence the hybrid below.
+
+**Hybrid + pose prior** (`--mode hybrid --prior-weight 0.01`): 2 registration rounds on
+`ff_poseunk`, then self-consistency on `ff_bone4`, both with a Gaussian prior on the deviation from
+the nominal pose, `w · mean(((pose − nominal)/σ)²)/2`, σ = the assumed calibration accuracy (here
+the injected error std). Weight tuned on **val** at 1° and 4° (`scripts/tune_prior.sh`):
+
+| Val (PSNR / bone Dice labels) | No correction | w = 0 | **w = 0.01** | w = 0.03 |
+|---|---|---|---|---|
+| 1°, 2.5 mm | 25.35 / 0.201 | 22.83 / 0.142 | **25.49 / 0.208** | 25.41 / 0.203 |
+| 4°, 10 mm | 21.03 / 0.097 | 22.63 / 0.136 | **22.79 / 0.146** | 22.15 / 0.120 |
+
+Test, all methods (PSNR / bone Dice labels; p: paired Wilcoxon on PSNR vs no correction, n = 31):
+
+| Pose error | No correction | Registration | Self-consistency | **Hybrid + prior** | Oracle |
+|---|---|---|---|---|---|
+| 1°, 2.5 mm | **24.71** / 0.231 | 22.07 / 0.146 | 23.77 / 0.209 | **24.76** / **0.235** (p = 0.5) | 26.24 / 0.280 |
+| 2°, 5 mm | 22.92 / 0.168 | 22.05 / 0.148 | 23.06 / 0.185 | **23.37** / **0.190** (p = 0.005) | 26.16 / 0.279 |
+| 4°, 10 mm | 20.58 / 0.104 | 21.91 / 0.147 | 21.26 / 0.136 | **22.37** / **0.161** (p = 2×10⁻⁷) | 25.85 / 0.271 |
+| 8°, 20 mm | 18.13 / 0.065 | **21.31** / **0.124** | 18.51 / 0.080 | 21.10 / 0.120 (p = 3×10⁻⁹) | 24.63 / 0.238 |
+
+- The hybrid is the only method that **never loses** against no correction: neutral at 1°
+  (p = 0.5), then +0.45 dB at 2°, +1.79 dB at 4° (bone Dice +55 %) and +2.96 dB at 8°.
+  It is the best method up to 4°, and ties with registration at 8°, where the prior (σ = 8°,
+  weight tuned at 1° and 4° only) brings little.
+- The prior is what makes it safe: without it, the hybrid loses 2.5 dB on val at 1°.
+- 2.5–3.5 dB remain between the hybrid and the oracle: the residual error is mostly the motion
+  common to both views, which 2 radiographs barely constrain (it shifts the whole volume).
 
 ## Observations
 

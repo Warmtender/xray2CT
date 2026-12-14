@@ -1,0 +1,120 @@
+"""Displacement fields on the preprocessed grid, for the radiotherapy setting.
+
+Convention (backward warp): the treatment-day volume is V_k(x) = V_0(x + u(x)), with x and u in mm
+in voxel-axis order (i, j, k) = (R, A, S) for the RAS-oriented preprocessed volumes. The field u is
+the sum of a rigid patient-setup motion, a breathing motion and a smooth random residual, all
+expressed on the same grid, so simulation and estimation share one parameterization.
+
+Coordinates: voxel index i maps to (i - (n - 1) / 2) * spacing mm, i.e. the volume is centered on
+the origin, as DiffDRR places it.
+"""
+
+import math
+
+import torch
+import torch.nn.functional as F
+
+SPACING = 4.0  # mm, preprocessing grid
+LUNG, HEART, VESSELS, AIRWAY, ESOPHAGUS, LIVER = 1, 2, 3, 4, 5, 6
+TUMOR = 10  # label added by insert_tumor
+AXIS_AP, AXIS_SI = 1, 2
+
+
+def grid_mm(n: int, device=None) -> torch.Tensor:
+    """(n, n, n, 3) voxel-center coordinates in mm, centered."""
+    c = (torch.arange(n, device=device, dtype=torch.float32) - (n - 1) / 2) * SPACING
+    return torch.stack(torch.meshgrid(c, c, c, indexing="ij"), -1)
+
+
+def warp(vol: torch.Tensor, disp: torch.Tensor, mode="bilinear") -> torch.Tensor:
+    """Sample vol (N, N, N) or (C, N, N, N) at x + disp(x); disp (N, N, N, 3) mm. Zero outside."""
+    n = vol.shape[-1]
+    pts = grid_mm(n, vol.device) + disp
+    norm = pts * (2.0 / (n * SPACING))  # align_corners=False: voxel centers at (2i + 1) / n - 1
+    grid = norm.flip(-1)[None]  # grid_sample wants (W, H, D) = (k, j, i) order
+    x = vol if vol.dim() == 4 else vol[None]
+    out = F.grid_sample(x[None].float(), grid, mode=mode, padding_mode="zeros", align_corners=False)[0]
+    return out if vol.dim() == 4 else out[0]
+
+
+def rotation_matrix(angles_deg: torch.Tensor) -> torch.Tensor:
+    """Rotation about the i, then j, then k axis; angles (3,) in degrees, differentiable."""
+    a = torch.deg2rad(angles_deg)
+    c, s = torch.cos(a), torch.sin(a)
+    one, zero = torch.ones_like(a[0]), torch.zeros_like(a[0])
+    rx = torch.stack([one, zero, zero, zero, c[0], -s[0], zero, s[0], c[0]]).view(3, 3)
+    ry = torch.stack([c[1], zero, s[1], zero, one, zero, -s[1], zero, c[1]]).view(3, 3)
+    rz = torch.stack([c[2], -s[2], zero, s[2], c[2], zero, zero, zero, one]).view(3, 3)
+    return rz @ ry @ rx
+
+
+def rigid_disp(angles_deg: torch.Tensor, trans_mm: torch.Tensor, n: int) -> torch.Tensor:
+    """Field of the rigid map x -> R x + t (rotation about the volume center)."""
+    x = grid_mm(n, angles_deg.device)
+    return x @ rotation_matrix(angles_deg).T + trans_mm - x
+
+
+def ctrl_disp(ctrl: torch.Tensor, n: int) -> torch.Tensor:
+    """Smooth field from a coarse control grid (3, c, c, c) of displacements in mm (trilinear)."""
+    up = F.interpolate(ctrl[None], size=(n, n, n), mode="trilinear", align_corners=True)[0]
+    return up.permute(1, 2, 3, 0)
+
+
+def gaussian_blur(x: torch.Tensor, sigma_vox: float) -> torch.Tensor:
+    """Separable Gaussian blur of a (N, N, N) volume."""
+    r = max(1, int(3 * sigma_vox))
+    k = torch.exp(-0.5 * (torch.arange(-r, r + 1, device=x.device, dtype=torch.float32) / sigma_vox) ** 2)
+    k = k / k.sum()
+    y = x[None, None].float()
+    for d in range(3):
+        shape = [1, 1, 1, 1, 1]
+        shape[2 + d] = -1
+        pad = [0, 0, 0, 0, 0, 0]
+        pad[2 * (2 - d)] = pad[2 * (2 - d) + 1] = r
+        y = F.conv3d(F.pad(y, pad, mode="replicate"), k.view(shape))
+    return y[0, 0]
+
+
+def breathing_disp(labels: torch.Tensor, amplitude_mm: float) -> torch.Tensor:
+    """Breathing-like field: superior-inferior motion of the lungs, heart and upper abdomen, largest
+    at the lung base (diaphragm) and fading to zero at the lung apex, plus a smaller anterior motion
+    (chest-wall expansion). Bones (spine, ribs) are left nearly still. amplitude_mm > 0 moves the
+    organs inferiorly (inspiration) in the treatment-day volume."""
+    n = labels.shape[-1]
+    lung = labels == LUNG
+    soft = torch.isin(labels, torch.tensor([LUNG, HEART, VESSELS, AIRWAY, ESOPHAGUS, LIVER], device=labels.device))
+    weight = gaussian_blur(soft.float(), 3.0).clamp(max=1.0)
+    z = torch.arange(n, device=labels.device, dtype=torch.float32)
+    zs = z[lung.any(0).any(0)]
+    base, apex = zs.min(), zs.max()
+    profile = ((apex - z) / (apex - base)).clamp(0, 1)  # 1 at the lung base and below, 0 at the apex
+    u = torch.zeros(n, n, n, 3, device=labels.device)
+    u[..., AXIS_SI] = amplitude_mm * weight * profile.view(1, 1, n)
+    u[..., AXIS_AP] = -0.3 * amplitude_mm * weight * profile.view(1, 1, n)
+    return u
+
+
+def insert_tumor(mu: torch.Tensor, labels: torch.Tensor, generator: torch.Generator, radius_mm=(8.0, 15.0)):
+    """Insert a soft-tissue sphere (mu = 1.05, ~ +50 HU) at a random point of the lungs, at least one
+    radius from the lung boundary. Returns new (mu, labels, center_mm, radius_mm)."""
+    n = mu.shape[-1]
+    r = radius_mm[0] + (radius_mm[1] - radius_mm[0]) * torch.rand(1, generator=generator).item()
+    k = int(math.ceil(r / SPACING))
+    lung = (labels == LUNG).float()[None, None]
+    inner = -F.max_pool3d(-lung, 2 * k + 1, stride=1, padding=k)[0, 0] > 0.5  # erosion
+    cand = inner.nonzero()
+    if len(cand) == 0:
+        cand = (labels == LUNG).nonzero()
+    idx = cand[torch.randint(len(cand), (1,), generator=generator).item()]
+    center = (idx.float() - (n - 1) / 2) * SPACING
+    d = (grid_mm(n, mu.device) - center.to(mu.device)).norm(dim=-1)
+    soft = torch.sigmoid((r - d) / 1.5)  # smooth edge, ~1.5 mm
+    mu = torch.maximum(mu, 1.05 * soft)
+    labels = torch.where(d <= r, torch.full_like(labels, TUMOR), labels)
+    return mu, labels, center, r
+
+
+def mask_centroid(mask: torch.Tensor) -> torch.Tensor:
+    """Centroid in mm of a (soft) mask (N, N, N)."""
+    w = mask.float()
+    return (grid_mm(mask.shape[-1], mask.device) * w[..., None]).sum((0, 1, 2)) / w.sum().clamp(min=1e-6)
