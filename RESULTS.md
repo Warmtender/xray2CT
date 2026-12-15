@@ -320,4 +320,69 @@ to be tested).
 | **Deformable (M1)** | **1.00 ± 0.67** | **1.24 ± 0.26** | **1.13 ± 0.34** | **0.91 ± 0.07** |
 
 All methods beat no correction on every patient (p = 4×10⁻⁹, n = 29). The deformable model
-reduces the tumor error 2.7× compared with rigid registration. Not tuned yet; test not run.
+reduces the tumor error 2.7× compared with rigid registration. Not tuned; test not run (real data
+used instead, below).
+
+## Real data: TCIA 4D-Lung (2026-12-15)
+
+**Data.** 4D-Lung (TCIA, via Imaging Data Commons): 20 patients, fan-beam 4D planning and weekly
+CTs, 10 respiratory phases each, with clinical tumor contours on every phase
+(`scripts/prepare_4dlung.py`: DICOM CT + RTSTRUCT onto the 96³, 4 mm grid; 800/800 phases
+converted). Sessions kept when the tumor is fully inside the box in both phases.
+
+**Protocol.** Planning CT = phase 50 % (end of exhale) of a session. Treatment day = phase 0 %
+(end of inhale) of the same session, moved by a simulated rigid setup error (rotation std 1°,
+translation std 5 mm per axis); its 2 radiographs are DRRs of that CT (1 % noise). The breathing
+motion is real; the setup error and the imaging are simulated. Reference: the clinicians' tumor
+contour on phase 0 %, moved by the same setup error. Tumor error = distance between estimated and
+reference tumor centroids. Lungs: clinical contours when both phases have them, otherwise derived
+from densities in both phases (Dice 0.92 against the clinical contour on one checked case); this
+was the case for 96 % of test sessions, so lung Dice mostly measures self-consistency. Heart Dice
+is not reported (heart contoured on few phases).
+
+**Split by patient.** Dev = first 5 patients (5 sessions), used for every choice; test = other
+15 patients (69 sessions from 14 patients; one has no usable session), run once.
+
+**Dev (5 sessions).** No correction 6.30 mm, rigid 2.60, motion 2.49, deform (5³) 2.99. Control
+grid {3, 5, 7}³ × prior std {1, 3} mm: 2.67–4.30 mm, best 7³ / 3 mm (2.67 mm, best tumor and
+lung Dice), differences far below the spread (± 1.4 mm). Frozen: deform = 7³ grid, 3 mm prior.
+Per session, deform was bimodal on dev (3 clear gains, 2 failures at 4–7 mm) while improving the
+image similarity in every case: the failures are not detectable from the radiographs.
+
+**Test, per session (n = 69; p: paired Wilcoxon vs rigid).**
+
+| Method | Tumor error (mm) | Median | p95 | > 5 mm | Tumor Dice | Lung Dice |
+|---|---|---|---|---|---|---|
+| No correction | 8.40 ± 3.82 | 7.74 | 14.05 | 80 % | 0.55 | 0.83 |
+| Rigid (M0) | 3.36 ± 1.65 | 3.12 | 6.17 | 16 % | 0.76 | 0.90 |
+| Rigid + breathing model | 3.29 ± 1.56 (p = 0.09) | 3.04 | 5.70 | 17 % | 0.76 | 0.90 |
+| **Deformable (M1, 7³)** | **2.79 ± 2.13 (p = 8×10⁻⁴)** | **2.35** | **5.50** | **9 %** | **0.80** | **0.94** |
+
+**Test, per patient (sessions averaged, n = 14).**
+
+| Method | Tumor error (mm) | p vs rigid | > 5 mm |
+|---|---|---|---|
+| No correction | 8.04 ± 2.20 | 2×10⁻⁴ | 86 % |
+| Rigid (M0) | 3.31 ± 1.10 | | 7 % |
+| Rigid + breathing model | 3.24 ± 1.06 | 0.4 | 0 % |
+| Deformable (M1, 7³) | 2.88 ± 1.34 | 0.3 | 7 % |
+
+**Findings.**
+- Registration from 2 radiographs + the planning CT cuts the tumor error from 8.4 to ~3 mm on
+  unseen patients with real breathing (p = 2×10⁻⁴ per patient; > 5 mm: 86 % → 7 % of patients).
+- Deformable beats rigid per session (−0.6 mm, fewer failures) but not significantly per patient
+  (−0.4 mm, p = 0.3, n = 14): a trend, underpowered. Sessions of a patient are not independent;
+  the per-patient analysis is the one to cite.
+- The one-parameter breathing model brings nothing on real data (its template does not match
+  real breathing), unlike in the synthetic setting.
+- **Breathing is not tracked yet.** The tumor moves 2.75 mm on average between the two phases
+  (test), which is the error a perfect setup correction would leave. Deform reaches 2.79 mm: it
+  matches a perfect setup correction, not better. On synthetic data deform went well below
+  (1.0 mm), because the synthetic breathing was smooth and large (std 6 mm); the real one is
+  smaller and slides along the chest wall.
+- Ranking on 5 dev sessions (rigid ≥ deform) was reversed on test: dev was too small to choose
+  between methods, which is why the configuration was frozen before the test.
+
+**Limits.** Same DRR renderer simulates and registers (no scatter, detector or HU→μ mismatch);
+intra-session pairs only (no anatomical change between weeks); 14 test patients; centroid error
+only (no landmarks).
