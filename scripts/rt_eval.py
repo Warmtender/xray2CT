@@ -24,6 +24,10 @@ densities when a phase has no lung contour (most phases only have the tumor cont
 breathing motion is unknown voxelwise; the references are the clinical contours of the target
 phase (tumor, lungs, heart), so field errors are not reported.
 
+--physics SCENARIO (src/xray2ct/physics.py): the treatment-day radiographs are rendered with a
+physics the registration model does not know (bone, scatter, blur, quantum, geom, all); clean =
+the same renderer for both. Output tag gets the suffix _<scenario>.
+
     uv run python scripts/rt_eval.py --method rigid --split val --out runs/rt
     uv run python scripts/rt_eval.py --dataset 4dlung --data data/4dlung_processed --split dev --method deform --out runs/rt4d
 """
@@ -46,6 +50,7 @@ from xray2ct.deform import (HEART, LUNG, TUMOR, breathing_disp, ctrl_disp, inser
                             rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
+from xray2ct.physics import SCENARIOS, bone_mu, degrade
 from xray2ct.similarity import similarity
 
 TRANS_UNIT = 2.5  # mm per optimization unit (rotation: 1 degree, deformation: 1 mm)
@@ -66,6 +71,8 @@ def parse_args():
     p.add_argument("--breath-std", type=float, default=6.0, help="std of the breathing SI amplitude, mm")
     p.add_argument("--resid-std", type=float, default=2.0, help="std of the random residual control points, mm")
     p.add_argument("--noise", type=float, default=0.01, help="relative Gaussian noise on the radiographs")
+    p.add_argument("--physics", choices=list(SCENARIOS), default="clean",
+                   help="physics mismatch of the treatment-day radiographs (see xray2ct/physics.py)")
     p.add_argument("--ctrl", type=int, default=5, help="deform: control grid size")
     p.add_argument("--iters", type=int, default=200, help="iterations per optimization stage")
     p.add_argument("--lr", type=float, default=0.1)
@@ -248,6 +255,23 @@ def save_figure(path, mu0, mu_k, mu_est, lab0, u_est):
     plt.close(fig)
 
 
+def treatment_images(mu_k, proj, pose, phys, gen, args):
+    """Treatment-day radiographs (K, H, W). With phys = clean: the registration's own renderer + noise.
+    With phys = clean no extra random draw, so clean images are unchanged by the physics option."""
+    img_pose = pose
+    if phys["geom_rot_deg"] or phys["geom_trans_mm"]:  # imager miscalibration, independent per view
+        rot, trans = proj.nominal_params(1)
+        rot = rot + torch.deg2rad(phys["geom_rot_deg"] * torch.randn(rot.shape, generator=gen)).to(rot.device)
+        trans = trans + phys["geom_trans_mm"] * torch.randn(trans.shape, generator=gen).to(trans.device)
+        img_pose = proj.to_pose(rot, trans)
+    imgs = proj(bone_mu(mu_k, phys["bone_gain"])[None], img_pose)[0]
+    noise = torch.randn(imgs.shape, generator=gen).to(imgs.device) if args.noise > 0 else None
+    imgs = degrade(imgs, phys, proj.drr.detector.delx, gen)
+    if noise is not None:
+        imgs = imgs + args.noise * imgs.std() * noise
+    return imgs
+
+
 def main():
     args = parse_args()
     out = Path(f"{args.out}_{args.method}")
@@ -264,6 +288,9 @@ def main():
     else:
         cases = [(sid, f"{sid}.pt", None) for sid in load_ids(root, args.split, args.limit)]
         template = root / cases[0][1]
+    if args.physics != "clean":
+        args.split += f"_{args.physics}"
+    phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=2, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
     rows, t0 = [], time.time()
@@ -274,9 +301,7 @@ def main():
         else:
             case = make_case(root / plan, args, gen, args.device)
         with torch.no_grad():
-            imgs = proj(case["mu_k"][None], pose)[0]
-            if args.noise > 0:
-                imgs = imgs + args.noise * imgs.std() * torch.randn(imgs.shape, generator=gen).to(imgs.device)
+            imgs = treatment_images(case["mu_k"], proj, pose, phys, gen, args)
         if args.method == "oracle":
             u_est = case["u_true"]
         else:

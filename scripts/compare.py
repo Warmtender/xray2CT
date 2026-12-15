@@ -33,7 +33,7 @@ def by_patient(rows, metrics):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("runs", nargs="+", help="name=run_dir; the first one is the reference")
+    p.add_argument("runs", nargs="+", help="name=run_dir or name=run_dir@split_tag; the first one is the reference")
     p.add_argument("--split", default="test")
     p.add_argument("--metrics", default="recon", help="recon, rt, or a comma-separated list of columns")
     p.add_argument("--by-patient", action="store_true",
@@ -44,7 +44,7 @@ def main():
     METRICS = METRIC_SETS.get(args.metrics) or args.metrics.split(",")
 
     runs = dict(r.split("=", 1) for r in args.runs)
-    data = {name: load(d, args.split, METRICS) for name, d in runs.items()}
+    data = {name: load(*(d.split("@", 1) if "@" in d else (d, args.split)), METRICS) for name, d in runs.items()}
     if args.by_patient:
         data = {name: by_patient(d, METRICS) for name, d in data.items()}
     ids = sorted(set.intersection(*(set(v) for v in data.values())))
