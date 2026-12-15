@@ -204,9 +204,9 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
 
 
 def dice(a, b):
-    """Dice of soft masks at 0.5; NaN when the reference is empty."""
+    """Dice of soft masks at 0.5; NaN when either mask is empty (structure contoured in one phase only)."""
     a, b = a > 0.5, b > 0.5
-    if not b.any():
+    if not (a.any() and b.any()):
         return float("nan")
     return 2 * (a & b).sum().item() / (a.sum().item() + b.sum().item())
 
