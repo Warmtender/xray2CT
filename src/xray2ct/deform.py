@@ -114,6 +114,21 @@ def insert_tumor(mu: torch.Tensor, labels: torch.Tensor, generator: torch.Genera
     return mu, labels, center, r
 
 
+def lung_from_ct(mu: torch.Tensor, threshold=0.6, min_voxels=200) -> torch.Tensor:
+    """Lung mask from densities, for scans without lung contours: air (mu < 0.6, i.e. HU < -400)
+    enclosed by the body in each axial slice (holes of the body mask), large components only."""
+    import numpy as np
+    from scipy import ndimage
+
+    air = (mu < threshold).cpu().numpy()
+    body = np.stack([ndimage.binary_fill_holes(~air[:, :, k]) for k in range(air.shape[2])], axis=2)
+    lung = air & body
+    lab, n = ndimage.label(lung)
+    sizes = ndimage.sum(lung, lab, range(1, n + 1))
+    keep = np.isin(lab, 1 + np.flatnonzero(sizes >= min_voxels))
+    return torch.from_numpy(keep).to(mu.device)
+
+
 def mask_centroid(mask: torch.Tensor) -> torch.Tensor:
     """Centroid in mm of a (soft) mask (N, N, N)."""
     w = mask.float()

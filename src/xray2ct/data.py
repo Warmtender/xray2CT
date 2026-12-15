@@ -49,7 +49,7 @@ def load_processed(path: str | Path) -> Subject:
     d = torch.load(path, weights_only=False)
     volume = ScalarImage(tensor=d["ct"][None].float(), affine=d["affine"].numpy())
     mask = LabelMap(tensor=d["labels"][None].long(), affine=d["affine"].numpy())
-    subject = read(volume, mask, structures=structures_table(), fov=d["fov"], landmarks=d["landmarks"], sid=d["id"])
+    subject = read(volume, mask, structures=structures_table(), fov=d["fov"], landmarks=d.get("landmarks", {}), sid=d["id"])
     return _set_density(subject)
 
 

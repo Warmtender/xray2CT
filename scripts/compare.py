@@ -13,6 +13,7 @@ from scipy.stats import wilcoxon
 METRIC_SETS = {
     "recon": ["psnr", "ssim", "dice_bone_thr", "dice_bone_labels"],
     "rt": ["tumor_err_mm", "field_err_lung_mm", "field_err_vert_mm", "tumor_dice"],
+    "rt4d": ["tumor_err_mm", "tumor_dice", "lung_dice", "heart_dice"],
 }
 
 

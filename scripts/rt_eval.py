@@ -16,10 +16,20 @@ Methods (--method) estimate u from the planning CT and the radiographs only:
 Metrics (mm): tumor centroid error, mean field error in the lungs, in the tumor, in the vertebrae;
 tumor Dice; PSNR of the warped planning CT against the treatment-day CT.
 
+--dataset 4dlung (real anatomy, TCIA 4D-Lung, scripts/prepare_4dlung.py): per session, planning
+CT = phase --plan-phase (default 50 %, end of exhale), treatment day = phase --target-phase
+(default 0 %, end of inhale) of the same 4D CT, moved by a simulated rigid setup error.
+Patients: --split dev (5 patients, for tuning) or test (the other 15). Lungs come from the
+densities when a phase has no lung contour (most phases only have the tumor contour). The true
+breathing motion is unknown voxelwise; the references are the clinical contours of the target
+phase (tumor, lungs, heart), so field errors are not reported.
+
     uv run python scripts/rt_eval.py --method rigid --split val --out runs/rt
+    uv run python scripts/rt_eval.py --dataset 4dlung --data data/4dlung_processed --split dev --method deform --out runs/rt4d
 """
 
 import argparse
+import csv
 import json
 import time
 from pathlib import Path
@@ -32,8 +42,8 @@ import torch
 
 from xray2ct.data import hu_to_mu
 from xray2ct.dataset import Projector
-from xray2ct.deform import (LUNG, TUMOR, breathing_disp, ctrl_disp, insert_tumor, mask_centroid, rigid_disp,
-                            warp)
+from xray2ct.deform import (HEART, LUNG, TUMOR, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
+                            rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
 from xray2ct.similarity import similarity
@@ -45,6 +55,9 @@ VERTEBRAE = 9
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "oracle"], default="rigid")
+    p.add_argument("--dataset", choices=["synthetic", "4dlung"], default="synthetic")
+    p.add_argument("--plan-phase", type=int, default=50, help="4dlung: phase (%%) used as planning CT")
+    p.add_argument("--target-phase", type=int, default=0, help="4dlung: phase (%%) used as treatment day")
     p.add_argument("--data", default="data/processed")
     p.add_argument("--split", default="val")
     p.add_argument("--limit", type=int)
@@ -65,11 +78,32 @@ def parse_args():
 
 
 def load_ids(root, split, limit):
-    import csv
-
     with open(Path(root) / "index.csv") as f:
         ids = [r["id"] for r in csv.DictReader(f) if r["ok"] == "True" and r["split"] == split]
     return ids[:limit]
+
+
+DEV_PATIENTS = 5  # 4D-Lung: the first 5 patients (sorted IDs) tune methods, the other 15 are the test set
+
+
+def load_pairs(root, plan_phase, target_phase, limit, split="dev"):
+    """4D-Lung sessions with both phases, a tumor contour fully inside the box in both.
+    split: dev (first DEV_PATIENTS patients), test (the others) or all."""
+    by_session = {}
+    with open(Path(root) / "index.csv") as f:
+        for r in csv.DictReader(f):
+            ok = r["ok"] == "True" and r.get("tumor_in_fov") == "True"
+            if ok:
+                by_session.setdefault((r["patient"], r["date"]), {})[int(float(r["phase"]))] = r["file"]
+    patients = sorted({p for p, _ in by_session})
+    keep = {"dev": patients[:DEV_PATIENTS], "test": patients[DEV_PATIENTS:], "all": patients}[split]
+    pairs = [(f"{p}_{d}", ph[plan_phase], ph[target_phase]) for (p, d), ph in sorted(by_session.items())
+             if p in keep and plan_phase in ph and target_phase in ph]
+    return pairs[:limit]
+
+
+def masks_of(lab):
+    return {"tumor": (lab == TUMOR).float(), "lung": (lab == LUNG).float(), "heart": (lab == HEART).float()}
 
 
 def make_case(path, args, gen, device):
@@ -85,10 +119,34 @@ def make_case(path, args, gen, device):
     resid = args.resid_std * torch.randn(3, 4, 4, 4, generator=gen)
     u = (rigid_disp(rot.to(device), trans.to(device), n) + breathing_disp(lab0, amp)
          + ctrl_disp(resid.to(device), n))
-    mu_k = warp(mu0, u)
     truth = {"setup_rot_deg": rot.abs().mean().item(), "setup_trans_mm": trans.abs().mean().item(),
              "breath_amp_mm": amp, "tumor_radius_mm": radius}
-    return mu0, lab0, fov, mu_k, u, truth
+    refs = {k: warp(m, u) for k, m in masks_of(lab0).items()}
+    return {"mu0": mu0, "lab0": lab0, "fov": warp(fov.float(), u) > 0.5, "mu_k": warp(mu0, u), "refs": refs,
+            "u_true": u, "truth": truth}
+
+
+def make_case_4d(plan_path, target_path, args, gen, device):
+    """Planning = one phase, treatment day = another phase of the same 4D CT + a simulated setup error."""
+    p, t = (torch.load(x, weights_only=False) for x in (plan_path, target_path))
+    mu0, lab0 = hu_to_mu(p["ct"].float()).to(device), p["labels"].to(device)
+    mu_t, lab_t, fov_t = hu_to_mu(t["ct"].float()).to(device), t["labels"].to(device), t["fov"].to(device)
+    lung_from_hu = not ((lab0 == LUNG).any() and (lab_t == LUNG).any())
+    if lung_from_hu:  # most phases only have a tumor contour: lungs from densities, in both
+        for mu, lab in ((mu0, lab0), (mu_t, lab_t)):
+            lab[lab == LUNG] = 0  # same definition in both phases
+            lab[lung_from_ct(mu) & (lab == 0)] = LUNG
+    n = mu0.shape[-1]
+    rot = args.setup_rot * torch.randn(3, generator=gen)
+    trans = args.setup_trans * torch.randn(3, generator=gen)
+    u_setup = rigid_disp(rot.to(device), trans.to(device), n)
+    breath = (mask_centroid(lab_t == TUMOR) - mask_centroid(lab0 == TUMOR)).norm().item()
+    truth = {"setup_rot_deg": rot.abs().mean().item(), "setup_trans_mm": trans.abs().mean().item(),
+             "tumor_breath_motion_mm": breath, "tumor_cc": (lab0 == TUMOR).sum().item() * 0.064,
+             "lung_from_hu": float(lung_from_hu)}
+    refs = {k: warp(m, u_setup) for k, m in masks_of(lab_t).items()}
+    return {"mu0": mu0, "lab0": lab0, "fov": warp(fov_t.float(), u_setup) > 0.5, "mu_k": warp(mu_t, u_setup),
+            "refs": refs, "u_true": None, "truth": truth}
 
 
 def optimize(objective, params, iters, lr):
@@ -145,23 +203,32 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
         return field(True)
 
 
-def case_metrics(mu0, lab0, fov, mu_k, u_true, u_est):
-    tumor0 = (lab0 == TUMOR).float()
-    t_true, t_est = warp(tumor0, u_true), warp(tumor0, u_est)
-    lab_k = warp(lab0.float(), u_true, mode="nearest").long()
-    err = (u_est - u_true).norm(dim=-1)
-    mean_in = lambda m: err[m].mean().item() if m.any() else float("nan")  # noqa: E731
-    inter = ((t_est > 0.5) & (t_true > 0.5)).sum().item()
-    dice = 2 * inter / max((t_est > 0.5).sum().item() + (t_true > 0.5).sum().item(), 1)
-    return {"tumor_err_mm": (mask_centroid(t_est) - mask_centroid(t_true)).norm().item(),
-            "tumor_dice": dice,
-            "field_err_tumor_mm": mean_in(lab_k == TUMOR),
-            "field_err_lung_mm": mean_in(lab_k == LUNG),
-            "field_err_vert_mm": mean_in(lab_k == VERTEBRAE),
-            "psnr": psnr(warp(mu0, u_est) * fov, mu_k * fov)}
+def dice(a, b):
+    """Dice of soft masks at 0.5; NaN when the reference is empty."""
+    a, b = a > 0.5, b > 0.5
+    if not b.any():
+        return float("nan")
+    return 2 * (a & b).sum().item() / (a.sum().item() + b.sum().item())
 
 
-def save_figure(path, mu0, mu_k, mu_est, lab0, u_true):
+def case_metrics(case, u_est):
+    mu0, lab0, refs, u_true = case["mu0"], case["lab0"], case["refs"], case["u_true"]
+    est = {k: warp(m, u_est) for k, m in masks_of(lab0).items()}
+    m = {"tumor_err_mm": (mask_centroid(est["tumor"]) - mask_centroid(refs["tumor"])).norm().item(),
+         "tumor_dice": dice(est["tumor"], refs["tumor"]),
+         "lung_dice": dice(est["lung"], refs["lung"]),
+         "heart_dice": dice(est["heart"], refs["heart"]),
+         "psnr": psnr(warp(mu0, u_est) * case["fov"], case["mu_k"] * case["fov"])}
+    if u_true is not None:
+        lab_k = warp(lab0.float(), u_true, mode="nearest").long()
+        err = (u_est - u_true).norm(dim=-1)
+        mean_in = lambda mask: err[mask].mean().item() if mask.any() else float("nan")  # noqa: E731
+        m |= {"field_err_tumor_mm": mean_in(lab_k == TUMOR), "field_err_lung_mm": mean_in(lab_k == LUNG),
+              "field_err_vert_mm": mean_in(lab_k == VERTEBRAE)}
+    return m
+
+
+def save_figure(path, mu0, mu_k, mu_est, lab0, u_est):
     c = mask_centroid(lab0 == TUMOR)
     n = mu0.shape[-1]
     j = int(round(c[1].item() / 4.0 + (n - 1) / 2))  # coronal slice through the tumor
@@ -170,7 +237,7 @@ def save_figure(path, mu0, mu_k, mu_est, lab0, u_true):
               ("estimate (warped planning)", sl(mu_est), "gray", (0, 2)),
               ("truth - planning", sl(mu_k - mu0), "bwr", (-0.5, 0.5)),
               ("truth - estimate", sl(mu_k - mu_est), "bwr", (-0.5, 0.5)),
-              ("|u_true| (mm)", sl(u_true.norm(dim=-1)), "magma", (0, 15))]
+              ("|u_est| (mm)", sl(u_est.norm(dim=-1)), "magma", (0, 15))]
     fig, ax = plt.subplots(1, len(panels), figsize=(3 * len(panels), 3.4))
     for a, (t, im, cmap, (lo, hi)) in zip(ax, panels):
         a.imshow(im, cmap=cmap, vmin=lo, vmax=hi)
@@ -185,25 +252,42 @@ def main():
     args = parse_args()
     out = Path(f"{args.out}_{args.method}")
     out.mkdir(parents=True, exist_ok=True)
-    ids = load_ids(args.data, args.split, args.limit)
-    proj = Projector(Path(args.data) / f"{ids[0]}.pt", n_views=2, arc_deg=90.0).to(args.device)
+    root = Path(args.data)
+    if args.dataset == "4dlung":
+        if args.method == "oracle":
+            raise SystemExit("no oracle on real data: the true field is unknown")
+        if args.split not in ("dev", "test", "all"):
+            raise SystemExit("--split must be dev, test or all with --dataset 4dlung")
+        cases = load_pairs(root, args.plan_phase, args.target_phase, args.limit, args.split)
+        args.split = f"4dlung_{args.split}_p{args.plan_phase}to{args.target_phase}"  # output tag
+        template = root / cases[0][1]
+    else:
+        cases = [(sid, f"{sid}.pt", None) for sid in load_ids(root, args.split, args.limit)]
+        template = root / cases[0][1]
+    proj = Projector(template, n_views=2, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
     rows, t0 = [], time.time()
-    for i, sid in enumerate(ids):
+    for i, (cid, plan, target) in enumerate(cases):
         gen = torch.Generator().manual_seed(args.seed * 100_003 + i)  # same case for every method
-        mu0, lab0, fov, mu_k, u_true, truth = make_case(Path(args.data) / f"{sid}.pt", args, gen, args.device)
+        if args.dataset == "4dlung":
+            case = make_case_4d(root / plan, root / target, args, gen, args.device)
+        else:
+            case = make_case(root / plan, args, gen, args.device)
         with torch.no_grad():
-            imgs = proj(mu_k[None], pose)[0]
+            imgs = proj(case["mu_k"][None], pose)[0]
             if args.noise > 0:
                 imgs = imgs + args.noise * imgs.std() * torch.randn(imgs.shape, generator=gen).to(imgs.device)
-        u_est = u_true if args.method == "oracle" else estimate(args.method, mu0, lab0, imgs, proj, pose, args)
-        m = case_metrics(mu0, lab0, fov, mu_k, u_true, u_est)
-        rows.append({"id": sid} | m | truth)
-        print(f"[{i + 1}/{len(ids)}] {sid} tumor {m['tumor_err_mm']:.2f} mm, lung {m['field_err_lung_mm']:.2f} mm, "
-              f"vert {m['field_err_vert_mm']:.2f} mm, dice {m['tumor_dice']:.2f} "
-              f"(breath {truth['breath_amp_mm']:+.1f} mm) ({time.time() - t0:.0f} s)", flush=True)
+        if args.method == "oracle":
+            u_est = case["u_true"]
+        else:
+            u_est = estimate(args.method, case["mu0"], case["lab0"], imgs, proj, pose, args)
+        m = case_metrics(case, u_est)
+        rows.append({"id": cid} | m | case["truth"])
+        print(f"[{i + 1}/{len(cases)}] {cid} tumor {m['tumor_err_mm']:.2f} mm, dice {m['tumor_dice']:.2f}, "
+              f"lung dice {m['lung_dice']:.3f} ({time.time() - t0:.0f} s)", flush=True)
         if i == 0:
-            save_figure(out / f"case_{args.split}.png", mu0, mu_k, warp(mu0, u_est), lab0, u_true)
+            save_figure(out / f"case_{args.split}.png", case["mu0"], case["mu_k"], warp(case["mu0"], u_est),
+                        case["lab0"], u_est)
     summary = summarize(rows) | {k: v for k, v in vars(args).items() if k != "device"}
     write_rows(out / f"eval_{args.split}_per_subject.csv", rows)
     (out / f"eval_{args.split}.json").write_text(json.dumps(summary, indent=2))
