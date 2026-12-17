@@ -133,3 +133,36 @@ def mask_centroid(mask: torch.Tensor) -> torch.Tensor:
     """Centroid in mm of a (soft) mask (N, N, N)."""
     w = mask.float()
     return (grid_mm(mask.shape[-1], mask.device) * w[..., None]).sum((0, 1, 2)) / w.sum().clamp(min=1e-6)
+
+
+def bone_align(fixed: torch.Tensor, moving: torch.Tensor, iters=150, lr=0.1):
+    """Rigid 3D/3D alignment of two CTs (mu) of the same patient on their bones, as a clinician
+    aligns a new CT on the planning CT. Returns (u, ncc): warp(moving, u) is aligned with fixed.
+
+    Bone image = clamp(mu - 1.15, 0, 1) (HU > 150). Initialization: bone centroids; then rotation +
+    translation maximizing the 3D NCC of the bone images, coarse (blur 2 voxels) then fine (1 voxel).
+    """
+    n, dev = fixed.shape[-1], fixed.device
+    bone = lambda mu: (mu - 1.15).clamp(0, 1)  # noqa: E731
+    bf, bm = bone(fixed), bone(moving)
+    t0 = mask_centroid(bm) - mask_centroid(bf)  # warp(V, t)(x) = V(x + t): moves content by -t
+    rot = torch.zeros(3, device=dev, requires_grad=True)
+    trans = torch.zeros(3, device=dev, requires_grad=True)
+
+    def ncc3(a, b):
+        a, b = a - a.mean(), b - b.mean()
+        return (a * b).sum() / ((a.square().sum() * b.square().sum()).sqrt() + 1e-6)
+
+    field = lambda: rigid_disp(rot, t0 + 4.0 * trans, n)  # noqa: E731  4 mm per unit
+    with torch.enable_grad():
+        for sigma in (2.0, 1.0):
+            f, m = gaussian_blur(bf, sigma), gaussian_blur(bm, sigma)
+            opt = torch.optim.Adam([rot, trans], lr=lr)
+            for _ in range(iters):
+                loss = 1 - ncc3(warp(m, field()), f)
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                opt.step()
+    with torch.no_grad():
+        u = field()
+        return u, ncc3(warp(bm, u), bf).item()

@@ -420,3 +420,39 @@ Tumor error (mm), mean ± std / median / % of sessions > 5 mm. No correction: 8.
 - Caveat: the convolution model also scatters from the unattenuated beam around the patient,
   which probably overestimates scatter at the body edges; clinical systems apply scatter
   correction. Still, scatter must be handled before the deformable model can be used.
+
+## Scatter-robust similarity: gradient correlation (2026-12-18)
+
+`--sim grad` (`src/xray2ct/similarity.py`): NCC of the horizontal and vertical image differences
+(gradient correlation, Penney et al. 1998), at the same 2 scales as the NCC. Scatter is a
+low-frequency haze and barely changes image gradients.
+
+**Dev (5 sessions), decision rule fixed beforehand:** keep grad if it clearly lowers the tumor
+error in `all` without degrading clean by more than ~0.3 mm.
+Deform: clean 2.67 → 2.08 mm, all 6.47 → 3.81 mm (pass). Rigid: clean 2.60 → 3.63 mm, all 4.86 →
+4.22 mm (fail on clean). Primary test hypothesis, fixed before the test: in `all`, deform + grad
+beats deform + NCC and rigid + NCC (current practice). Rigid + grad: secondary analysis.
+
+**Test (69 sessions / 14 patients; p: paired Wilcoxon vs rigid + NCC in `all`).**
+
+| Method | Clean: mean / median / > 5 mm | All: mean / median / > 5 mm | All, per patient: mean (p) / > 5 mm |
+|---|---|---|---|
+| Rigid + NCC (current practice) | 3.36 / 3.12 / 16 % | 5.45 / 5.11 / 54 % | 5.50 / 64 % |
+| Deform + NCC | 2.79 / 2.35 / 9 % | 8.17 / 8.05 / 80 % | 8.36 (p = 0.001, worse) / 93 % |
+| **Rigid + grad** | 2.93 / 2.40 / 16 % | **3.97 / 3.72 / 23 %** | **3.92 (p = 0.01) / 14 %** |
+| Deform + grad | 2.84 / 2.37 / 12 % | 4.78 / 4.41 / 39 % | 4.77 (p = 0.2) / 29 % |
+
+- Primary hypothesis only partly confirmed: deform + grad is far better than deform + NCC under
+  realistic physics (8.17 → 4.78 mm), but not significantly better than rigid + NCC (p = 0.1 per
+  session, 0.2 per patient).
+- Secondary finding: **rigid + gradient correlation is the most robust method**: in `all` 3.97 mm
+  vs 5.45 mm for current practice (p = 0.01 per patient, sessions > 5 mm 54 % → 23 %), and on
+  clean images 2.93 mm, as good as the deformable model (2.79 mm). Dev (5 sessions) had predicted
+  the opposite for rigid on clean images; this is a post hoc result to confirm on independent data.
+- Under realistic physics, the deformable model loses to the rigid one even with gradients (4.78 vs
+  3.97 mm): its clean-image advantage (≤ 0.6 mm) does not survive a physics mismatch.
+- The 5-session dev set misled twice (rigid vs deform on clean, rigid + grad on clean). Next
+  choices should be fixed a priori or made on a larger dev set.
+
+**Confirmatory plan for SPARE (real kV projections, fixed now):** primary comparison rigid + grad
+vs rigid + NCC; secondary deform + grad.

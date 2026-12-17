@@ -27,6 +27,7 @@ phase (tumor, lungs, heart), so field errors are not reported.
 --physics SCENARIO (src/xray2ct/physics.py): the treatment-day radiographs are rendered with a
 physics the registration model does not know (bone, scatter, blur, quantum, geom, all); clean =
 the same renderer for both. Output tag gets the suffix _<scenario>.
+--views K: K radiographs over the same 90 degree arc (default 2); tag suffix _v<K>.
 --sim grad: gradient correlation instead of NCC (robust to low-frequency scatter); tag suffix _grad.
 
     uv run python scripts/rt_eval.py --method rigid --split val --out runs/rt
@@ -47,7 +48,7 @@ import torch
 
 from xray2ct.data import hu_to_mu
 from xray2ct.dataset import Projector
-from xray2ct.deform import (HEART, LUNG, TUMOR, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
+from xray2ct.deform import (HEART, LUNG, TUMOR, bone_align, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
                             rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
@@ -64,6 +65,9 @@ def parse_args():
     p.add_argument("--dataset", choices=["synthetic", "4dlung"], default="synthetic")
     p.add_argument("--plan-phase", type=int, default=50, help="4dlung: phase (%%) used as planning CT")
     p.add_argument("--target-phase", type=int, default=0, help="4dlung: phase (%%) used as treatment day")
+    p.add_argument("--pairs", choices=["intra", "inter"], default="intra",
+                   help="4dlung: intra = two phases of one session; inter = first session (planning) vs each "
+                        "later session (treatment day), aligned on the bones")
     p.add_argument("--data", default="data/processed")
     p.add_argument("--split", default="val")
     p.add_argument("--limit", type=int)
@@ -76,6 +80,8 @@ def parse_args():
                    help="physics mismatch of the treatment-day radiographs (see xray2ct/physics.py)")
     p.add_argument("--sim", choices=list(SIMILARITIES), default="ncc",
                    help="registration similarity: ncc (intensities) or grad (gradient correlation, scatter-robust)")
+    p.add_argument("--views", type=int, default=2,
+                   help="number of radiographs, equally spaced over a 90 degree arc (2 = AP + lateral)")
     p.add_argument("--ctrl", type=int, default=5, help="deform: control grid size")
     p.add_argument("--iters", type=int, default=200, help="iterations per optimization stage")
     p.add_argument("--lr", type=float, default=0.1)
@@ -96,9 +102,11 @@ def load_ids(root, split, limit):
 DEV_PATIENTS = 5  # 4D-Lung: the first 5 patients (sorted IDs) tune methods, the other 15 are the test set
 
 
-def load_pairs(root, plan_phase, target_phase, limit, split="dev"):
+def load_pairs(root, plan_phase, target_phase, limit, split="dev", pairs="intra"):
     """4D-Lung sessions with both phases, a tumor contour fully inside the box in both.
-    split: dev (first DEV_PATIENTS patients), test (the others) or all."""
+    split: dev (first DEV_PATIENTS patients), test (the others) or all.
+    pairs: intra = (plan_phase, target_phase) of one session; inter = plan_phase of the patient's first
+    session vs target_phase of each later session."""
     by_session = {}
     with open(Path(root) / "index.csv") as f:
         for r in csv.DictReader(f):
@@ -107,9 +115,20 @@ def load_pairs(root, plan_phase, target_phase, limit, split="dev"):
                 by_session.setdefault((r["patient"], r["date"]), {})[int(float(r["phase"]))] = r["file"]
     patients = sorted({p for p, _ in by_session})
     keep = {"dev": patients[:DEV_PATIENTS], "test": patients[DEV_PATIENTS:], "all": patients}[split]
-    pairs = [(f"{p}_{d}", ph[plan_phase], ph[target_phase]) for (p, d), ph in sorted(by_session.items())
-             if p in keep and plan_phase in ph and target_phase in ph]
-    return pairs[:limit]
+    if pairs == "intra":
+        out = [(f"{p}_{d}", ph[plan_phase], ph[target_phase]) for (p, d), ph in sorted(by_session.items())
+               if p in keep and plan_phase in ph and target_phase in ph]
+    else:
+        out = []
+        for p in keep:
+            sessions = sorted((d, ph) for (q, d), ph in by_session.items() if q == p)
+            plan = [(d, ph) for d, ph in sessions if plan_phase in ph]
+            if not plan:
+                continue
+            d0, ph0 = plan[0]
+            out += [(f"{p}_{d0}to{d}", ph0[plan_phase], ph[target_phase]) for d, ph in sessions
+                    if d > d0 and target_phase in ph]  # id: <patient>_<plan date>to<date>
+    return out[:limit]
 
 
 def masks_of(lab):
@@ -137,10 +156,19 @@ def make_case(path, args, gen, device):
 
 
 def make_case_4d(plan_path, target_path, args, gen, device):
-    """Planning = one phase, treatment day = another phase of the same 4D CT + a simulated setup error."""
+    """Planning = one phase, treatment day = another phase of the same 4D CT (--pairs intra) or of a
+    later session aligned on the bones (--pairs inter), + a simulated setup error."""
     p, t = (torch.load(x, weights_only=False) for x in (plan_path, target_path))
     mu0, lab0 = hu_to_mu(p["ct"].float()).to(device), p["labels"].to(device)
     mu_t, lab_t, fov_t = hu_to_mu(t["ct"].float()).to(device), t["labels"].to(device), t["fov"].to(device)
+    extra = {}
+    if args.pairs == "inter":  # put the later CT in the planning frame, bones on bones (clinical setup)
+        u_bone, bone_ncc = bone_align(mu0, mu_t)
+        mu_t = warp(mu_t, u_bone)
+        lab_t = warp(lab_t.float(), u_bone, mode="nearest").round().long()
+        fov_t = warp(fov_t.float(), u_bone) > 0.5
+        extra = {"bone_ncc": bone_ncc, "bone_shift_mm": u_bone.mean((0, 1, 2)).norm().item(),
+                 "tumor_cc_target": (lab_t == TUMOR).sum().item() * 0.064}
     lung_from_hu = not ((lab0 == LUNG).any() and (lab_t == LUNG).any())
     if lung_from_hu:  # most phases only have a tumor contour: lungs from densities, in both
         for mu, lab in ((mu0, lab0), (mu_t, lab_t)):
@@ -152,8 +180,9 @@ def make_case_4d(plan_path, target_path, args, gen, device):
     u_setup = rigid_disp(rot.to(device), trans.to(device), n)
     breath = (mask_centroid(lab_t == TUMOR) - mask_centroid(lab0 == TUMOR)).norm().item()
     truth = {"setup_rot_deg": rot.abs().mean().item(), "setup_trans_mm": trans.abs().mean().item(),
-             "tumor_breath_motion_mm": breath, "tumor_cc": (lab0 == TUMOR).sum().item() * 0.064,
-             "lung_from_hu": float(lung_from_hu)}
+             "tumor_breath_motion_mm": breath,  # inter: tumor motion relative to the bones
+             "tumor_cc": (lab0 == TUMOR).sum().item() * 0.064,
+             "lung_from_hu": float(lung_from_hu)} | extra
     refs = {k: warp(m, u_setup) for k, m in masks_of(lab_t).items()}
     return {"mu0": mu0, "lab0": lab0, "fov": warp(fov_t.float(), u_setup) > 0.5, "mu_k": warp(mu_t, u_setup),
             "refs": refs, "u_true": None, "truth": truth}
@@ -286,8 +315,11 @@ def main():
             raise SystemExit("no oracle on real data: the true field is unknown")
         if args.split not in ("dev", "test", "all"):
             raise SystemExit("--split must be dev, test or all with --dataset 4dlung")
-        cases = load_pairs(root, args.plan_phase, args.target_phase, args.limit, args.split)
-        args.split = f"4dlung_{args.split}_p{args.plan_phase}to{args.target_phase}"  # output tag
+        cases = load_pairs(root, args.plan_phase, args.target_phase, args.limit, args.split, args.pairs)
+        if not cases:
+            raise SystemExit("no pair found")
+        inter = "inter_" if args.pairs == "inter" else ""
+        args.split = f"4dlung_{inter}{args.split}_p{args.plan_phase}to{args.target_phase}"  # output tag
         template = root / cases[0][1]
     else:
         cases = [(sid, f"{sid}.pt", None) for sid in load_ids(root, args.split, args.limit)]
@@ -296,8 +328,10 @@ def main():
         args.split += f"_{args.physics}"
     if args.sim != "ncc":
         args.split += f"_{args.sim}"
+    if args.views != 2:
+        args.split += f"_v{args.views}"
     phys = SCENARIOS[args.physics]
-    proj = Projector(template, n_views=2, arc_deg=90.0).to(args.device)
+    proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
     rows, t0 = [], time.time()
     for i, (cid, plan, target) in enumerate(cases):
