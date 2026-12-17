@@ -27,6 +27,7 @@ phase (tumor, lungs, heart), so field errors are not reported.
 --physics SCENARIO (src/xray2ct/physics.py): the treatment-day radiographs are rendered with a
 physics the registration model does not know (bone, scatter, blur, quantum, geom, all); clean =
 the same renderer for both. Output tag gets the suffix _<scenario>.
+--sim grad: gradient correlation instead of NCC (robust to low-frequency scatter); tag suffix _grad.
 
     uv run python scripts/rt_eval.py --method rigid --split val --out runs/rt
     uv run python scripts/rt_eval.py --dataset 4dlung --data data/4dlung_processed --split dev --method deform --out runs/rt4d
@@ -51,7 +52,7 @@ from xray2ct.deform import (HEART, LUNG, TUMOR, breathing_disp, ctrl_disp, inser
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
 from xray2ct.physics import SCENARIOS, bone_mu, degrade
-from xray2ct.similarity import similarity
+from xray2ct.similarity import SIMILARITIES
 
 TRANS_UNIT = 2.5  # mm per optimization unit (rotation: 1 degree, deformation: 1 mm)
 VERTEBRAE = 9
@@ -73,6 +74,8 @@ def parse_args():
     p.add_argument("--noise", type=float, default=0.01, help="relative Gaussian noise on the radiographs")
     p.add_argument("--physics", choices=list(SCENARIOS), default="clean",
                    help="physics mismatch of the treatment-day radiographs (see xray2ct/physics.py)")
+    p.add_argument("--sim", choices=list(SIMILARITIES), default="ncc",
+                   help="registration similarity: ncc (intensities) or grad (gradient correlation, scatter-robust)")
     p.add_argument("--ctrl", type=int, default=5, help="deform: control grid size")
     p.add_argument("--iters", type=int, default=200, help="iterations per optimization stage")
     p.add_argument("--lr", type=float, default=0.1)
@@ -179,6 +182,7 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
     ctrl = torch.zeros(3, args.ctrl, args.ctrl, args.ctrl, device=dev, requires_grad=True)
     basis = breathing_disp(lab0, 1.0) if method == "motion" else None  # linear in the amplitude
     w = args.prior_weight
+    sim = SIMILARITIES[args.sim]
 
     def field(with_def):
         u = rigid_disp(rot, TRANS_UNIT * trans, n)
@@ -190,7 +194,7 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
 
     def objective(with_def):
         def f():
-            loss = 1 - similarity(proj(warp(mu0, field(with_def))[None], pose)[0], imgs)
+            loss = 1 - sim(proj(warp(mu0, field(with_def))[None], pose)[0], imgs)
             if w:
                 z = [rot / args.setup_rot, TRANS_UNIT * trans / args.setup_trans]
                 if with_def and method == "motion":
@@ -290,6 +294,8 @@ def main():
         template = root / cases[0][1]
     if args.physics != "clean":
         args.split += f"_{args.physics}"
+    if args.sim != "ncc":
+        args.split += f"_{args.sim}"
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=2, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager

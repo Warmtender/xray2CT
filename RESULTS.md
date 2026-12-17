@@ -386,3 +386,37 @@ image similarity in every case: the failures are not detectable from the radiogr
 **Limits.** Same DRR renderer simulates and registers (no scatter, detector or HU→μ mismatch);
 intra-session pairs only (no anatomical change between weeks); 14 test patients; centroid error
 only (no landmarks).
+
+## Physics stress test (4D-Lung test, 69 sessions, 2026-12-15)
+
+The treatment-day radiographs are rendered with a physics the registration model does not know
+(`src/xray2ct/physics.py`, `scripts/rt_physics.sh`); values fixed a priori, no tuning:
+bone (HU→μ 1.5× steeper above 100 HU), scatter (convolution model, scatter-to-primary ratio 0.5,
+60 mm kernel, no anti-scatter grid), blur (σ 0.7 px), quantum (Poisson, 2000 photons per
+unattenuated pixel), geom (imager miscalibration per view, 0.5° and 1 mm), all (everything).
+Same cases, setup errors and configuration as the clean test (deform = 7³ grid).
+
+Tumor error (mm), mean ± std / median / % of sessions > 5 mm. No correction: 8.40 / 7.74 / 80 %.
+
+| Scenario | Rigid (M0) | Deformable (M1) |
+|---|---|---|
+| clean | 3.36 ± 1.65 / 3.12 / 16 % | 2.79 ± 2.13 / 2.35 / 9 % |
+| bone | 3.37 / 3.11 / 14 % | 2.92 / 2.54 / 9 % |
+| blur | 3.35 / 3.09 / 17 % | 2.80 / 2.32 / 9 % |
+| quantum | 3.37 / 3.15 / 16 % | 2.97 / 2.59 / 9 % |
+| geom | 3.63 / 3.50 / 19 % | 3.16 / 2.65 / 10 % |
+| **scatter** | **5.24 ± 2.55 / 4.86 / 45 %** | **7.81 ± 3.88 / 6.98 / 75 %** |
+| **all** | **5.45 ± 2.70 / 5.11 / 54 %** | **8.17 ± 3.78 / 8.05 / 80 %** |
+
+- Bone, blur, quantum noise and imager miscalibration cost ≤ 0.4 mm (statistically detectable for
+  some, clinically negligible): the NCC similarity absorbs them.
+- **Scatter breaks the registration**, the deformable model most: 2.79 → 7.81 mm, close to no
+  correction (8.40 mm); rigid 3.36 → 5.24 mm. With all effects, deform (8.17 mm) is no better than
+  no correction and worse than rigid (5.45 mm). The deformable advantage of the clean test relies
+  on the registration model matching the image formation (inverse crime).
+- Interpretation: scatter adds a low-frequency haze that is nonlinear after the log transform
+  (strong behind the mediastinum and spine, weak in the lungs). NCC cannot absorb it; the
+  deformable field has enough freedom to "explain" it by moving anatomy, the rigid one does not.
+- Caveat: the convolution model also scatters from the unattenuated beam around the patient,
+  which probably overestimates scatter at the body edges; clinical systems apply scatter
+  correction. Still, scatter must be handled before the deformable model can be used.
