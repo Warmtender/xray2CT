@@ -14,6 +14,8 @@ SIM=${SIM:-ncc}
 VIEWS=${VIEWS:-2}
 SFX=""; [[ $SIM != ncc ]] && SFX="_$SIM"
 [[ $VIEWS != 2 ]] && SFX="${SFX}_v$VIEWS"
+BODY=${BODY:-0}  # 1: remove the CT couch (--body-only)
+BODYARG=(); [[ $BODY == 1 ]] && { SFX="${SFX}_body"; BODYARG=(--body-only); }
 TAG=$SPLIT; METRICS=rt
 if [[ " $* " == *" 4dlung "* ]]; then METRICS=rt4d; TAG="4dlung_${SPLIT}_p50to0"
     [[ " $* " == *" inter "* ]] && TAG="4dlung_inter_${SPLIT}_p50to50"  # --pairs inter --target-phase 50
@@ -22,7 +24,7 @@ tag_of() { [[ $1 == clean ]] && echo "${TAG}${SFX}" || echo "${TAG}_$1${SFX}"; }
 LOG=${OUT}_physics_${TAG}${SFX}.log  # per-case progress: tail -f it while the job runs
 for s in $SCENARIOS; do for m in $METHODS; do
     echo "== $s / $m / $SIM ==" >> "$LOG"
-    uv run python scripts/rt_eval.py --method "$m" --split "$SPLIT" --out "$OUT" --physics "$s" --sim "$SIM" --views "$VIEWS" "$@" \
+    uv run python scripts/rt_eval.py --method "$m" --split "$SPLIT" --out "$OUT" --physics "$s" --sim "$SIM" --views "$VIEWS" "${BODYARG[@]}" "$@" \
         | tee -a "$LOG" | grep --line-buffered -vE '^\['
 done; done
 for m in $METHODS; do

@@ -27,6 +27,7 @@ phase (tumor, lungs, heart), so field errors are not reported.
 --physics SCENARIO (src/xray2ct/physics.py): the treatment-day radiographs are rendered with a
 physics the registration model does not know (bone, scatter, blur, quantum, geom, all); clean =
 the same renderer for both. Output tag gets the suffix _<scenario>.
+--body-only: CT couch removed from both CTs (dense voxels outside the body set to air); suffix _body.
 --views K: K radiographs over the same 90 degree arc (default 2); tag suffix _v<K>.
 --sim grad: gradient correlation instead of NCC (robust to low-frequency scatter); tag suffix _grad.
 
@@ -48,7 +49,7 @@ import torch
 
 from xray2ct.data import hu_to_mu
 from xray2ct.dataset import Projector
-from xray2ct.deform import (HEART, LUNG, TUMOR, bone_align, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
+from xray2ct.deform import (HEART, LUNG, TUMOR, bone_align, couch_mask, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
                             rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
@@ -68,6 +69,8 @@ def parse_args():
     p.add_argument("--pairs", choices=["intra", "inter"], default="intra",
                    help="4dlung: intra = two phases of one session; inter = first session (planning) vs each "
                         "later session (treatment day), aligned on the bones")
+    p.add_argument("--body-only", action="store_true",
+                   help="4dlung: remove the CT couch and external objects (keep the body) in both CTs")
     p.add_argument("--data", default="data/processed")
     p.add_argument("--split", default="val")
     p.add_argument("--limit", type=int)
@@ -162,6 +165,9 @@ def make_case_4d(plan_path, target_path, args, gen, device):
     mu0, lab0 = hu_to_mu(p["ct"].float()).to(device), p["labels"].to(device)
     mu_t, lab_t, fov_t = hu_to_mu(t["ct"].float()).to(device), t["labels"].to(device), t["fov"].to(device)
     extra = {}
+    if args.body_only:  # the couch moves relative to the patient between sessions; clinical DRRs drop it
+        mu0 = mu0.masked_fill(couch_mask(mu0), 0.0)
+        mu_t = mu_t.masked_fill(couch_mask(mu_t), 0.0)
     if args.pairs == "inter":  # put the later CT in the planning frame, bones on bones (clinical setup)
         u_bone, bone_ncc = bone_align(mu0, mu_t)
         mu_t = warp(mu_t, u_bone)
@@ -330,6 +336,8 @@ def main():
         args.split += f"_{args.sim}"
     if args.views != 2:
         args.split += f"_v{args.views}"
+    if args.body_only:
+        args.split += "_body"
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
