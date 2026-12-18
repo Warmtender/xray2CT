@@ -78,10 +78,10 @@ def ncc_map(search, tpl):
     return num / den
 
 
-def tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras, margin=10.0, search=40.0):
+def tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras, margin=10.0, search=40.0, init=None):
     """True tumor translation (RAS mm) from the planning CT to the ground truth, and the peak NCC."""
     lo, hi = tumor_ras.min(0) - margin, tumor_ras.max(0) + margin
-    best = np.zeros(3)
+    best = np.zeros(3) if init is None else np.asarray(init, float)
     for step, rng in ((2.0, search), (1.0, 3.0)):
         t_aff, t_shape = box_grid(lo, hi, step)
         tpl = torch.from_numpy(sample(plan_hu, plan_aff, t_aff, t_shape))
@@ -141,19 +141,16 @@ def save_plan(name, plan_hu, plan_aff, tumor_hi, dst, out, args):
     return name, tum
 
 
-def bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, dst, args):
-    """Rigid map T (4x4, RAS mm) aligning the planning CT on the bones of the treatment-day volume,
-    as image-guided setup does: plan affine T^-1 @ plan_aff puts the plan in the treatment frame."""
-    from xray2ct.deform import bone_align, grid_mm
-    from xray2ct.data import hu_to_mu
-    fixed = hu_to_mu(torch.from_numpy(to_grid(gt_hu, gt_aff, dst, args.size, args.spacing)))
-    moving = hu_to_mu(torch.from_numpy(to_grid(plan_hu, plan_aff, dst, args.size, args.spacing)))
-    u, ncc = bone_align(fixed, moving)  # warp(moving, u) ~ fixed: moving sampled at x + u(x)
-    x = grid_mm(args.size).reshape(-1, 3).double()
-    y = x + u.reshape(-1, 3).double()  # y = T x
-    A = torch.linalg.lstsq(torch.cat([x, torch.ones(len(x), 1, dtype=x.dtype)], 1), y).solution  # (4, 3)
+def bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, half=75.0, search=60.0):
+    """Translation T (4x4, RAS mm) aligning the planning CT on the bones of the treatment-day volume,
+    as image-guided setup with a translational couch does: plan affine T^-1 @ plan_aff puts the plan
+    in the treatment frame. Bones (HU > 150) are compared in a box of +-half mm around the isocenter
+    (the day's CBCT has a small field of view), same NCC search as tumor_shift (2 mm, then 1 mm)."""
+    bone = lambda hu: np.clip(hu - 150.0, 0, 1000).astype(np.float32)  # noqa: E731
+    box = np.array([[-half] * 3, [half] * 3])
+    s, ncc = tumor_shift(bone(plan_hu), plan_aff, bone(gt_hu), gt_aff, box, margin=0.0, search=search)
     T = np.eye(4)
-    T[:3, :] = A.T.numpy()
+    T[:3, 3] = -s  # day bones = plan bones moved by +s; T maps treatment-frame points to plan points
     return T, float(ncc)
 
 
@@ -201,7 +198,7 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
                 gt_hu = mu_to_hu(gt_raw)
                 extra = {}
                 if clinical:  # the plan is placed on the bones of the day (image-guided setup)
-                    T, bone_ncc = bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, dst, args)
+                    T, bone_ncc = bony_setup(plan_hu, plan_aff, gt_hu, gt_aff)
                     s_aff = np.linalg.inv(T) @ plan_aff
                     plan_name, tum = save_plan(f"{sdir.name}_plan_b{tb:02d}", plan_hu, s_aff, tumor_hi, dst, out, args)
                     s_tumor = (s_aff @ np.c_[np.argwhere(tumor_hi), np.ones(tumor_hi.sum())].T).T[:, :3]
