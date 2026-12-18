@@ -456,3 +456,47 @@ beats deform + NCC and rigid + NCC (current practice). Rigid + grad: secondary a
 
 **Confirmatory plan for SPARE (real kV projections, fixed now):** primary comparison rigid + grad
 vs rigid + NCC; secondary deform + grad.
+
+## Inter-session (planning week vs later weeks, 4D-Lung, 2026-12-18)
+
+`--pairs inter --target-phase 50`: planning CT = phase 50 % of the patient's first session;
+treatment day = phase 50 % of each later session, aligned on the bones to the planning CT
+(`bone_align`, rigid 3D/3D NCC on HU > 150, checked: 0.2 mm on a known motion; visual QC of 4
+pairs), then a simulated setup error. What remains to find is the real tumor change relative to
+the bones between weeks (median 8.4 mm, with volume changes). Methods fixed beforehand, no tuning,
+all patients with ≥ 2 sessions: 55 pairs, 12 patients. CT couch removed from both CTs
+(`--body-only`; it moves relative to the patient between sessions; removing it changed results by
+< 0.4 mm, so it was not the cause of the NCC's weakness). Reference "ideal bony setup" = the error
+left by a perfect bone match = tumor shift relative to the bones.
+
+| Method (couch removed) | Clean: mean / median / > 5 mm | p vs ideal bony (sessions / patients) | All-physics: mean / median |
+|---|---|---|---|
+| No correction | 13.13 / 11.53 / 96 % | | |
+| Ideal bony setup (reference) | 9.60 / 8.39 / 71 % | | |
+| Rigid + NCC | 10.97 / 9.68 / 73 % | 0.26 / 0.18 | 13.89 / 12.38 |
+| Rigid + grad | 8.70 / 6.93 / 71 % | 0.015 / 0.15 | 9.33 / 7.35 |
+| **Deform + grad** | **6.99 / 4.57 / 44 %** | **8×10⁻⁸ / 0.001** | **7.90 / 5.79** |
+
+- **Here the deformable model is clearly useful**: when the tumor moves relative to the bones
+  between weeks, deform + grad beats even a perfect bone match (9.6 → 7.0 mm, p = 0.001 per
+  patient, n = 12); rigid registration cannot do better than bony alignment.
+- Sensitivity: without the one pair with an inconsistent contour (113, 52 mm shift, threshold
+  30 mm set after seeing it): deform + grad 6.39 vs ideal bony 8.81 mm; on the 16 pairs where the
+  tumor volume changed ≤ 20 %: 4.80 vs 6.67 mm.
+- Under the all-physics mismatch the gain shrinks (7.90 mm, p = 0.34 per patient vs bony).
+- Limits: weekly 4D-Lung contours are drawn independently (contour variability counts as error);
+  tumor regression changes the centroid and cannot be reproduced by deforming the planning CT.
+
+## Three views instead of two (4D-Lung test, 69 sessions / 14 patients)
+
+`--views 3`: 0°, 45°, 90° instead of 0°, 90°. Hypothesis fixed beforehand: the third view helps
+deform + grad under the physics mismatch and narrows the gap with rigid + grad.
+
+| Method | Clean, 2 → 3 views (mm) | All, 2 → 3 views (mm) | p per patient (all) |
+|---|---|---|---|
+| Rigid + NCC | 3.36 → 3.46 | 5.45 → 5.54 | 0.81 |
+| Rigid + grad | 2.93 → 2.98 | 3.97 → 3.90 | 0.36 |
+| Deform + grad | 2.84 → 2.77 | 4.78 → **4.30** | 0.035 |
+
+A third view inside the same 90° arc brings ≤ 0.5 mm: it helps the deformable model a little under
+the physics mismatch (4.78 → 4.30 mm, > 5 mm 39 → 33 %), not enough to catch rigid + grad (3.90 mm).
