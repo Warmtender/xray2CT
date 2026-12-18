@@ -500,3 +500,26 @@ deform + grad under the physics mismatch and narrows the gap with rigid + grad.
 
 A third view inside the same 90° arc brings ≤ 0.5 mm: it helps the deformable model a little under
 the physics mismatch (4.78 → 4.30 mm, > 5 mm 39 → 33 %), not enough to catch rigid + grad (3.90 mm).
+
+## SPARE Monte Carlo: protocol fixed before any registration result (2026-12-18)
+
+Data: SPARE challenge (Shieh et al., Med Phys 2019;46(9):3799), Monte Carlo validation set, 9 patients.
+Projections simulated by Monte Carlo from a 4D-CT (the ground truth), with (SC) or without (NS)
+scatter; planning CT = another 4D-CT of the same patient (the prior), so the treatment day differs by
+real anatomy, not by a simulated field. Geometry: SPARE's own RTK matrices (half-fan, 148 mm
+offset), checked on P1: the detector convention "centered, no flip" gives NCC 0.89 between real and
+rendered projections against ≤ 0.74 for every other convention (`scripts/spare_check.py`).
+
+- Planning CT: prior bin 6 (end exhale), 112³ × 4 mm grid centered on the isocenter. Tumor = ITV
+  voxels with HU > −400, largest component.
+- Treatment-day images: 2 real projections of one respiratory bin, ≈ 90° apart, binned 4×4
+  (128 × ~75 px, rows whose rays leave the 213 mm-long CT removed), tumor centre ≥ 30 mm inside the
+  detector edges. 4 pairs per scan, first view at the first such projection after 0, 90, 180, 270°.
+  Targets: bin 6 (same phase: inter-session change only) and bin 1 (end inhale: plus breathing).
+- Truth: tumor translation planning → ground-truth volume of the same bin = NCC template match of
+  the tumor box (+10 mm) on 1 mm grids (2 mm exhaustive ±40 mm, then 1 mm, then parabolic).
+- Metric: tumor centroid error (mm), per pair, per scan and per patient (n = 9).
+- Methods unchanged from 4D-Lung (no tuning on SPARE): none, rigid + NCC, rigid + grad, deform + grad
+  (7³ control grid, σ 3 mm, prior weight 0.01, 200 + 200 iterations).
+- **Primary (pre-registered):** on SC, rigid + grad < rigid + NCC (paired Wilcoxon per patient,
+  bin 6). Secondary: deform + grad vs rigid + grad; the NS → SC degradation of each method.
