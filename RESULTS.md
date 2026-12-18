@@ -578,3 +578,12 @@ weaker than in Monte Carlo; reported with its NCC). Detector conventions re-chec
   This makes the clinical question the inter-session one of 4D-Lung: "none" = ideal bony setup.
 - **Exclusion rule, fixed before the clinical registration:** scan-bins whose truth template NCC is
   < 0.5 (truth unreliable on the FDK image) or whose bone NCC is < 0.5 are excluded and counted.
+- **Amendment to the exclusion rule (before any clinical registration result).** Seen in the
+  preprocessing log: bone NCC between a planning CT and an FDK CBCT is structurally low
+  (0.17–0.54 even where the setup is consistent across scans), so "bone NCC ≥ 0.5" would drop
+  almost every scan; and some truths sit on the ±20 mm search boundary (not found). Primary
+  analysis set: truth NCC ≥ 0.5, truth not on the search boundary (all components < 19.5 mm), and a
+  consistent bony setup within the scan (bin 6 and bin 1 setups differ by ≤ 3 mm: bones do not
+  breathe). The originally registered rule is reported as a sensitivity analysis.
+- Varian P3–P5 projections are 1006 × 750 (754 500 floats; the README says 1008 × 752); geometry
+  re-checked: NCC 0.93 (P3), 0.96 (P1) for the same "centered, no flip" convention.
