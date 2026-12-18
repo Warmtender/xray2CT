@@ -280,7 +280,7 @@ def main():
         w = csv.DictWriter(f, keys)
         w.writeheader()
         w.writerows(rows)
-    print(f"{sum(r['ok'] for r in rows)} pairs -> {args.out / 'index.csv'}")
+    print(f"{sum(str(r['ok']) == 'True' for r in rows)} pairs -> {args.out / 'index.csv'}")
 
 
 if __name__ == "__main__":

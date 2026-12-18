@@ -59,6 +59,14 @@ class Scan:
         self.geom = parse_geometry(self.dir / "Proj" / "Geometry.xml")
         self.bins = np.array([int(float(x)) for x in (self.dir / "Proj" / "RespBin.csv").read_text().split()])
         self.angles = np.array(self.geom["angles"])
+        first = next((self.dir / "Proj").glob("Proj_*.bin"), None)
+        if first is not None and first.stat().st_size != 4 * self.det["nu"] * self.det["nv"]:
+            # Varian P3-P5: 1006 x 750 pixels (README: 1008 x 752; the files hold 754500 floats)
+            n = first.stat().st_size // 4
+            alt = {1006 * 750: (1006, 750)}
+            if n not in alt:
+                raise ValueError(f"{first}: {n} pixels, detector {self.det['nu']} x {self.det['nv']} expected")
+            self.det = self.det | {"nu": alt[n][0], "nv": alt[n][1]}
         assert len(self.bins) == len(self.angles), (len(self.bins), len(self.angles))
 
     def __len__(self):
