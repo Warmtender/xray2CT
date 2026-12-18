@@ -130,6 +130,33 @@ def detector_rows(scan, bin_factor, si_half_mm, depth_mm=250.0, margin_mm=5.0):
     return np.abs(v) <= v_max
 
 
+def save_plan(name, plan_hu, plan_aff, tumor_hi, dst, out, args):
+    ct = to_grid(plan_hu, plan_aff, dst, args.size, args.spacing)
+    tum = to_grid(tumor_hi.astype(np.float32), plan_aff, dst, args.size, args.spacing, cval=0.0) > 0.5
+    fov = resample(np.ones(plan_hu.shape, np.float32), plan_aff, dst, args.size, order=0, cval=0) > 0.5
+    labels = np.zeros(ct.shape, np.uint8)
+    labels[tum] = TUMOR
+    torch.save({"ct": torch.from_numpy(np.round(ct).astype(np.int16)), "labels": torch.from_numpy(labels),
+                "fov": torch.from_numpy(fov), "affine": torch.from_numpy(dst), "id": name}, out / f"{name}.pt")
+    return name, tum
+
+
+def bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, dst, args):
+    """Rigid map T (4x4, RAS mm) aligning the planning CT on the bones of the treatment-day volume,
+    as image-guided setup does: plan affine T^-1 @ plan_aff puts the plan in the treatment frame."""
+    from xray2ct.deform import bone_align, grid_mm
+    from xray2ct.data import hu_to_mu
+    fixed = hu_to_mu(torch.from_numpy(to_grid(gt_hu, gt_aff, dst, args.size, args.spacing)))
+    moving = hu_to_mu(torch.from_numpy(to_grid(plan_hu, plan_aff, dst, args.size, args.spacing)))
+    u, ncc = bone_align(fixed, moving)  # warp(moving, u) ~ fixed: moving sampled at x + u(x)
+    x = grid_mm(args.size).reshape(-1, 3).double()
+    y = x + u.reshape(-1, 3).double()  # y = T x
+    A = torch.linalg.lstsq(torch.cat([x, torch.ones(len(x), 1, dtype=x.dtype)], 1), y).solution  # (4, 3)
+    T = np.eye(4)
+    T[:3, :] = A.T.numpy()
+    return T, float(ncc)
+
+
 def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> list[dict]:
     prior = next(pdir.glob("*_Prior"))
     pid = prior.name.removesuffix("_Prior")  # MC_V_P1, CV_P1, CE_P1: unique across datasets
@@ -150,18 +177,10 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
     tumor_ras = (plan_aff @ np.c_[np.argwhere(tumor_hi), np.ones(tumor_hi.sum())].T).T[:, :3]
     center_ras = tumor_ras.mean(0)
 
-    ct = to_grid(plan_hu, plan_aff, dst, args.size, args.spacing)
-    tum = to_grid(tumor_hi.astype(np.float32), plan_aff, dst, args.size, args.spacing, cval=0.0) > 0.5
-    fov = resample(np.ones(plan_hu.shape, np.float32), plan_aff, dst, args.size, order=0, cval=0) > 0.5
-    labels = np.zeros(ct.shape, np.uint8)
-    labels[tum] = TUMOR
-    plan_name = f"{pid}_plan_b{args.plan_bin:02d}"
-    torch.save({"ct": torch.from_numpy(np.round(ct).astype(np.int16)), "labels": torch.from_numpy(labels),
-                "fov": torch.from_numpy(fov), "affine": torch.from_numpy(dst),
-                "tumor_center": torch.tensor(center_ras, dtype=torch.float32), "id": plan_name},
-               out / f"{plan_name}.pt")
+    clinical = pid.split("_")[0] in ("CV", "CE")
+    if not clinical:  # Monte Carlo: prior and projections share the frame, one plan for all scans
+        plan_name, tum = save_plan(f"{pid}_plan_b{args.plan_bin:02d}", plan_hu, plan_aff, tumor_hi, dst, out, args)
     si_extent = abs((plan_aff[:3, :3] @ (np.array(plan_raw.shape) - 1.0))[2])  # RAS z = superior
-    center_iec = (IEC_TO_RAS.numpy().T @ center_ras)
 
     for sdir in sorted(d for d in pdir.iterdir() if d.is_dir() and "_V_" in d.name):
         parts = sdir.name.split("_")  # MC_V_P1_NS_01 -> NS; CV_P1_V_01 -> CV; CE_P1_V_01 -> CE
@@ -174,17 +193,30 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
         det = scan.det
         half_u, half_v = (det["nu"] - 1) / 2 * det["spacing"], (det["nv"] - 1) / 2 * det["spacing"]
 
-        def visible(k):  # the planned tumor center falls on the detector, 30 mm inside its edges
-            u, v = scan.project_point(int(k), center_iec)
-            return abs(u) <= half_u - 30 and abs(v) <= half_v - 30
-
         for tb in args.target_bins:
-            row0 = {"patient": pid, "scan": sdir.name, "kind": kind, "bin": tb, "plan": f"{plan_name}.pt", "ok": False}
+            row0 = {"patient": pid, "scan": sdir.name, "kind": kind, "bin": tb, "ok": False}
             try:
                 gt_path = gt_root / sdir.relative_to(root) / f"GTVol_{tb:02d}.mha"
                 gt_raw, gt_aff = read_mha_ras(gt_path)
                 gt_hu = mu_to_hu(gt_raw)
-                shift, peak = tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras)
+                extra = {}
+                if clinical:  # the plan is placed on the bones of the day (image-guided setup)
+                    T, bone_ncc = bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, dst, args)
+                    s_aff = np.linalg.inv(T) @ plan_aff
+                    plan_name, tum = save_plan(f"{sdir.name}_plan_b{tb:02d}", plan_hu, s_aff, tumor_hi, dst, out, args)
+                    s_tumor = (s_aff @ np.c_[np.argwhere(tumor_hi), np.ones(tumor_hi.sum())].T).T[:, :3]
+                    shift, peak = tumor_shift(plan_hu, s_aff, gt_hu, gt_aff, s_tumor, search=20.0)
+                    extra = {"bone_ncc": round(bone_ncc, 3),
+                             "bone_shift_mm": round(float(np.linalg.norm(T[:3, 3])), 1)}
+                else:
+                    s_tumor = tumor_ras
+                    shift, peak = tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras)
+                center_iec = IEC_TO_RAS.numpy().T @ s_tumor.mean(0)
+
+                def visible(k):  # the planned tumor center falls on the detector, 30 mm inside its edges
+                    u, v = scan.project_point(int(k), center_iec)
+                    return abs(u) <= half_u - 30 and abs(v) <= half_v - 30
+
                 gt_ct = to_grid(gt_hu, gt_aff, dst, args.size, args.spacing)
                 gt_name = f"{sdir.name}_gt_b{tb:02d}"
                 torch.save({"ct": torch.from_numpy(np.round(gt_ct).astype(np.int16)),
@@ -203,14 +235,14 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
                     name = f"{sdir.name}_b{tb:02d}_{j}"
                     torch.save({"views": views, "images": torch.stack(imgs), "proj": list(ks),
                                 "angles": [scan.angles[k] for k in ks]}, out / f"{name}.pt")
-                    rows.append(row0 | {"id": name, "ok": True, "views": f"{name}.pt", "gt": f"{gt_name}.pt",
+                    rows.append(row0 | extra | {"plan": f"{plan_name}.pt", "id": name, "ok": True, "views": f"{name}.pt", "gt": f"{gt_name}.pt",
                                         "angles": ";".join(f"{scan.angles[k]:.1f}" for k in ks), "n_views": len(ks),
                                         "shift_mm": round(float(np.linalg.norm(shift)), 2),
                                         "shift": ";".join(f"{x:.2f}" for x in shift), "shift_ncc": round(peak, 3),
                                         "tumor_cc": round(float(tum.sum()) * args.spacing ** 3 / 1000, 2)})
                 if not pairs:
                     rows.append(row0 | {"id": f"{sdir.name}_b{tb:02d}", "error": "no visible pair"})
-                print(f"{sdir.name} bin {tb}: shift {np.round(shift, 1)} mm (NCC {peak:.2f}), {len(pairs)} pairs",
+                print(f"{sdir.name} bin {tb}: shift {np.round(shift, 1)} mm (NCC {peak:.2f}), {len(pairs)} pairs {extra}",
                       flush=True)
             except Exception:
                 rows.append(row0 | {"id": f"{sdir.name}_b{tb:02d}",
