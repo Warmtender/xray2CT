@@ -554,3 +554,17 @@ mean over pairs / mean over patients; p = paired Wilcoxon vs rigid + NCC over pa
 This is the first test on real cone-beam projections: the gradient-correlation choice made on
 simulations (and pre-registered) carries over, and the approach reaches ~3.5 mm tumor
 localization from 2 projections with scatter, against 7 mm without correction.
+
+## SPARE clinical (Varian, Elekta): protocol fixed before extraction of the projections
+
+Same pipeline and settings as the Monte Carlo set, no change after seeing the Monte Carlo results.
+Validation scans only (their ground truth is in the evaluation archive): Varian 5 patients × 5 scans
+(1024 × 768, 0.388 mm, binned 8×8, half-fan), Elekta 5 patients × 2–4 scans (512 × 512, 0.8 mm,
+binned 4×4, full fan, SDD 1536). Planning tumor: ITV (Varian) or PTV_1 (Elekta, only PTVs given)
+∩ HU > −400, largest component. Truth: same template match, against the FDK reconstruction of the
+full projection set of the bin (`GTVol_XX`, clinical CBCT: noisier, other HU scale, so the truth is
+weaker than in Monte Carlo; reported with its NCC). Detector conventions re-checked per vendor with
+`spare_check.py` before any registration.
+- **Confirmatory hypotheses:** on clinical projections (Varian and Elekta pooled, per patient, n = 10,
+  bin 6): (1) rigid + grad < rigid + NCC; (2) rigid + grad < no correction. Secondary: deform + grad
+  vs rigid + grad; bin 1; each vendor separately.
