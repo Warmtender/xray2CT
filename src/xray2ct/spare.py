@@ -91,6 +91,34 @@ class Scan:
         return (self.geom["matrices"][k], u, v, shape), img
 
 
+def select_sets(scan: Scan, target_bin: int, starts_deg, n_views=2, arc_deg=90.0, visible=None, tol_deg=10.0):
+    """Sets of n_views projections of one respiratory bin spread over arc_deg, one set per start
+    angle: first view = first projection of the bin at or after the start, view j = the projection of
+    the bin closest to first + j * arc / (n_views - 1). Sets with a view more than tol_deg off, or a
+    repeated projection, are skipped."""
+    if n_views == 2:
+        return select_pairs(scan, target_bin, starts_deg, arc_deg, visible)
+    idx = np.nonzero(scan.bins == target_bin)[0]
+    if visible is not None:
+        idx = np.array([k for k in idx if visible(k)], dtype=int)
+    if len(idx) < n_views:
+        return []
+    ang = scan.angles[idx] % 360
+    sets = []
+    for s in starts_deg:
+        i1 = int(np.argmin((ang - s) % 360))
+        chosen = [i1]
+        for j in range(1, n_views):
+            gap = np.abs(((ang - ang[i1] - j * arc_deg / (n_views - 1)) + 180) % 360 - 180)
+            i = int(np.argmin(gap))
+            if gap[i] > tol_deg or i in chosen:
+                break
+            chosen.append(i)
+        if len(chosen) == n_views:
+            sets.append(tuple(int(idx[i]) for i in chosen))
+    return sets
+
+
 def select_pairs(scan: Scan, target_bin: int, starts_deg, sep_deg=90.0, visible=None):
     """Projection pairs of one respiratory bin, about sep_deg apart, one pair per start angle.
 
