@@ -523,3 +523,34 @@ rendered projections against ≤ 0.74 for every other convention (`scripts/spare
   (7³ control grid, σ 3 mm, prior weight 0.01, 200 + 200 iterations).
 - **Primary (pre-registered):** on SC, rigid + grad < rigid + NCC (paired Wilcoxon per patient,
   bin 6). Secondary: deform + grad vs rigid + grad; the NS → SC degradation of each method.
+
+### SPARE Monte Carlo: results (run once, protocol above unchanged)
+
+124 pairs of real projections, 9 patients (NS: 8, P9 has no NS scan). Tumor centroid error (mm),
+mean over pairs / mean over patients; p = paired Wilcoxon vs rigid + NCC over patients.
+
+| Method | SC bin 6 | SC bin 1 | NS bin 6 | NS bin 1 |
+|---|---|---|---|---|
+| True shift (no correction) | 6.70 / 7.19 | 6.77 / 6.98 | 5.93 / 5.83 | 6.90 / 8.31 |
+| Rigid + NCC | 8.82 / 9.44 | 7.45 / 7.79 | 6.85 / 6.57 | 6.40 / 7.24 |
+| Rigid + grad | 4.39 / 4.88 (p = 0.004) | 4.17 / 4.45 (p = 0.008) | 4.02 / 3.85 (p = 0.055) | 4.70 / 5.11 (p = 0.04) |
+| **Deform + grad** | **3.40 / 3.53** (p = 0.004) | **3.61 / 3.77** (p = 0.004) | **2.54 / 2.42** (p = 0.04) | **3.52 / 3.63** (p = 0.016) |
+| > 5 mm: rigid NCC / rigid grad / deform grad | 82 / 21 / 15 % | 86 / 29 / 11 % | 60 / 28 / 8 % | 57 / 27 / 20 % |
+
+- **Primary hypothesis confirmed**: with real scatter (SC, bin 6) rigid + grad beats rigid + NCC
+  in 9/9 patients (4.88 vs 9.44 mm, p = 0.0039, the smallest p possible with 9 pairs).
+- **Rigid + NCC is worse than no correction on real projections**, even without scatter (NS):
+  the intensity model of our renderer (μ = 1 + HU/1000, monoenergetic, no detector response or
+  bowtie) does not match real kV images; gradient correlation only needs edges to match.
+- Secondary: deform + grad vs rigid + grad, per patient: better in 6/9, 5/9, 7/8, 7/8 patients
+  (p = 0.07, 0.65, 0.11, 0.02); about 1 mm better on average, not significant on SC.
+- NS → SC: rigid + grad 3.85 → 4.88, deform + grad 2.42 → 3.53 mm (different scans and patients
+  sets per kind, so a descriptive comparison only).
+- Sensitivity, without the 2 patients whose truth registration is weaker (P3, P4: template NCC
+  0.69–0.74 vs ≥ 0.77 elsewhere): SC bin 6 rigid NCC 8.13, rigid grad 3.60, deform grad 2.35 mm.
+- Limits: 9 patients; truth = 3D template match of the tumor box, not a contour; the treatment-day
+  "patient" is a 4D-CT simulated by Monte Carlo, not a clinical scan (Varian / Elekta sets next).
+
+This is the first test on real cone-beam projections: the gradient-correlation choice made on
+simulations (and pre-registered) carries over, and the approach reaches ~3.5 mm tumor
+localization from 2 projections with scatter, against 7 mm without correction.
