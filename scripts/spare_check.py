@@ -32,6 +32,8 @@ def main():
     p.add_argument("scan", type=Path)
     p.add_argument("volume", type=Path, help="MHA volume in HU (prior CT) or attenuation (--mu)")
     p.add_argument("--mu", action="store_true", help="volume holds attenuation, not HU")
+    p.add_argument("--center-on", type=Path, help="mask MHA: move its centroid to the isocenter "
+                   "(clinical priors are not in the treatment frame; the plan isocenter sits on the target)")
     p.add_argument("--bin", type=int, default=6)
     p.add_argument("--n-views", type=int, default=4)
     p.add_argument("--size", type=int, default=112)
@@ -45,6 +47,12 @@ def main():
     args.bin_factor = args.bin_factor or scan.det["bin_factor"]
     arr, aff = read_mha_ras(args.volume)
     arr = arr.astype(np.float32)
+    if args.center_on:
+        m, maff = read_mha_ras(args.center_on)
+        c = (maff @ np.append(np.argwhere(m > 0).mean(0), 1))[:3]
+        aff = aff.copy()
+        aff[:3, 3] -= c
+        print(f"target centroid {c.round(1)} mm moved to the isocenter")
     if args.mu:  # attenuation -> HU with water = median of the soft-tissue range
         body = arr[arr > 0.5 * np.percentile(arr, 99)]
         arr = 1000 * (arr / np.median(body) - 1)
