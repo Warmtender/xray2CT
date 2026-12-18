@@ -30,7 +30,7 @@ from prepare_totalseg import output_grid, resample  # noqa: E402
 
 from xray2ct.deform import TUMOR  # noqa: E402
 from xray2ct.rtk import IEC_TO_RAS  # noqa: E402
-from xray2ct.spare import Scan, read_mha_ras, select_pairs  # noqa: E402
+from xray2ct.spare import Scan, read_mha_ras, select_sets  # noqa: E402
 
 TUMOR_HU = -400.0
 
@@ -184,7 +184,7 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
                 torch.save({"ct": torch.from_numpy(np.round(gt_ct).astype(np.int16)),
                             "tumor_shift": torch.tensor(shift, dtype=torch.float32), "shift_ncc": peak},
                            out / f"{gt_name}.pt")
-                pairs = select_pairs(scan, tb, args.starts, 90.0, visible)
+                pairs = select_sets(scan, tb, args.starts, args.views, args.arc, visible)
                 for j, ks in enumerate(pairs):
                     views, imgs = [], []
                     for k in ks:
@@ -198,7 +198,7 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
                     torch.save({"views": views, "images": torch.stack(imgs), "proj": list(ks),
                                 "angles": [scan.angles[k] for k in ks]}, out / f"{name}.pt")
                     rows.append(row0 | {"id": name, "ok": True, "views": f"{name}.pt", "gt": f"{gt_name}.pt",
-                                        "angles": ";".join(f"{scan.angles[k]:.1f}" for k in ks),
+                                        "angles": ";".join(f"{scan.angles[k]:.1f}" for k in ks), "n_views": len(ks),
                                         "shift_mm": round(float(np.linalg.norm(shift)), 2),
                                         "shift": ";".join(f"{x:.2f}" for x in shift), "shift_ncc": round(peak, 3),
                                         "tumor_cc": round(float(tum.sum()) * args.spacing ** 3 / 1000, 2)})
@@ -223,6 +223,8 @@ def main():
     p.add_argument("--target-bins", type=int, nargs="+", default=[6, 1])
     p.add_argument("--kinds", nargs="+", default=["NS", "SC", "CV", "CE"])
     p.add_argument("--starts", type=float, nargs="+", default=[0, 90, 180, 270])
+    p.add_argument("--views", type=int, default=2, help="projections per treatment-day image set")
+    p.add_argument("--arc", type=float, default=90.0, help="angular span of the set, degrees")
     p.add_argument("--size", type=int, default=112)
     p.add_argument("--spacing", type=float, default=4.0)
     p.add_argument("--bin-factor", type=int, default=0, help="0: per detector (~3 mm pixels)")
