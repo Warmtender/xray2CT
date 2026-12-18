@@ -32,6 +32,7 @@ def main():
     p.add_argument("out", nargs="?", default=None)
     p.add_argument("--include", nargs="*", default=["*"], help="fnmatch patterns on the member path")
     p.add_argument("--exclude", nargs="*", default=[])
+    p.add_argument("--names-from", help="file with exact member paths, one per line (added to --include matches)")
     args = p.parse_args()
 
     vol, z = open_archive(args.archive)
@@ -46,8 +47,10 @@ def main():
             print(f"{s / 1e9:8.2f} GB {n:6d} files  {d}")
         print(f"total {sum(s for _, s in dirs.values()) / 1e9:.1f} GB, {len(infos)} entries")
         return
+    names = set(open(args.names_from).read().split()) if args.names_from else set()
+    include = args.include if args.include != ["*"] or not names else []
     keep = [i.filename for i in infos if not i.is_directory
-            and any(fnmatch.fnmatch(i.filename, pat) for pat in args.include)
+            and (i.filename in names or any(fnmatch.fnmatch(i.filename, pat) for pat in include))
             and not any(fnmatch.fnmatch(i.filename, pat) for pat in args.exclude)]
     size = sum(i.uncompressed or 0 for i in infos if i.filename in set(keep))
     print(f"extracting {len(keep)} files, {size / 1e9:.1f} GB -> {args.out}", flush=True)
