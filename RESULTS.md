@@ -568,3 +568,13 @@ weaker than in Monte Carlo; reported with its NCC). Detector conventions re-chec
 - **Confirmatory hypotheses:** on clinical projections (Varian and Elekta pooled, per patient, n = 10,
   bin 6): (1) rigid + grad < rigid + NCC; (2) rigid + grad < no correction. Secondary: deform + grad
   vs rigid + grad; bin 1; each vendor separately.
+- **Deviation, decided after inspecting the ground-truth shifts but before any registration on
+  clinical data.** SPARE clinical priors are in the planning-CT frame, not the treatment frame
+  (Monte Carlo priors were): centering on the target left 30–55 mm offsets on some scans, and P2 has
+  two targets (likely two isocenters). So, as image-guided setup does, each planning CT is first
+  placed on the bones of the day (translation only, like a 3-DoF couch: NCC of bone images in a
+  ±75 mm box around the isocenter, ±60 mm search; checked: exact on a known 45 mm offset with a
+  truncated field of view), and the truth is the tumor motion relative to the bones (±20 mm search).
+  This makes the clinical question the inter-session one of 4D-Lung: "none" = ideal bony setup.
+- **Exclusion rule, fixed before the clinical registration:** scan-bins whose truth template NCC is
+  < 0.5 (truth unreliable on the FDK image) or whose bone NCC is < 0.5 are excluded and counted.
