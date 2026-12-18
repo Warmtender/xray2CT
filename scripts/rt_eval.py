@@ -65,8 +65,8 @@ def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "oracle"], default="rigid")
     p.add_argument("--dataset", choices=["synthetic", "4dlung", "spare"], default="synthetic")
-    p.add_argument("--kind", choices=["NS", "SC"], default="NS",
-                   help="spare: Monte Carlo projections without (NS) or with (SC) scatter")
+    p.add_argument("--kind", choices=["NS", "SC", "CV", "CE"], default="NS",
+                   help="spare: Monte Carlo without (NS) / with (SC) scatter, clinical Varian (CV) / Elekta (CE)")
     p.add_argument("--target-bin", type=int, default=6, help="spare: respiratory bin of the projections")
     p.add_argument("--plan-phase", type=int, default=50, help="4dlung: phase (%%) used as planning CT")
     p.add_argument("--target-phase", type=int, default=0, help="4dlung: phase (%%) used as treatment day")
@@ -362,7 +362,8 @@ def main():
         cases = [(r["id"], r, None) for r in load_spare(root, args.kind, args.target_bin, args.limit)]
         if not cases:
             raise SystemExit("no SPARE case")
-        args.split = f"spare_mc_{args.kind}_b{args.target_bin}"
+        prefix = "spare_mc" if args.kind in ("NS", "SC") else "spare"
+        args.split = f"{prefix}_{args.kind}_b{args.target_bin}"
         args.physics = "clean"  # real projections: the physics is the data's
         template = root / cases[0][1]["plan"]
     else:

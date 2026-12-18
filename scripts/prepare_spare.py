@@ -131,13 +131,14 @@ def detector_rows(scan, bin_factor, si_half_mm, depth_mm=250.0, margin_mm=5.0):
 
 
 def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> list[dict]:
-    pid = pdir.name
     prior = next(pdir.glob("*_Prior"))
+    pid = prior.name.removesuffix("_Prior")  # MC_V_P1, CV_P1, CE_P1: unique across datasets
     rows = []
     dst = output_grid((0.0, 0.0, 0.0), args.size, args.spacing)  # isocenter = patient-frame origin
     plan_raw, plan_aff = read_mha_ras(prior / f"CT_{args.plan_bin:02d}.mha")
     plan_hu = plan_raw.astype(np.float32)
-    itv_raw, itv_aff = read_mha_ras(prior / "ITV.mha")
+    target = prior / "ITV.mha" if (prior / "ITV.mha").exists() else prior / "PTV_1.mha"  # Elekta: PTV only
+    itv_raw, itv_aff = read_mha_ras(target)
     assert np.allclose(itv_aff, plan_aff) and itv_raw.shape == plan_raw.shape
     tumor_hi = tumor_mask(itv_raw > 0, plan_hu)  # native resolution
     tumor_ras = (plan_aff @ np.c_[np.argwhere(tumor_hi), np.ones(tumor_hi.sum())].T).T[:, :3]
@@ -156,12 +157,14 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
     si_extent = abs((plan_aff[:3, :3] @ (np.array(plan_raw.shape) - 1.0))[2])  # RAS z = superior
     center_iec = (IEC_TO_RAS.numpy().T @ center_ras)
 
-    for sdir in sorted(d for d in pdir.iterdir() if d.is_dir() and not d.name.endswith("_Prior")):
-        kind = sdir.name.split("_")[3]  # MC_V_P1_NS_01 -> NS
+    for sdir in sorted(d for d in pdir.iterdir() if d.is_dir() and "_V_" in d.name):
+        parts = sdir.name.split("_")  # MC_V_P1_NS_01 -> NS; CV_P1_V_01 -> CV; CE_P1_V_01 -> CE
+        kind = parts[3] if parts[0] == "MC" else parts[0]
         if kind not in args.kinds:
             continue
         scan = Scan(sdir)
-        rows_ok = detector_rows(scan, args.bin_factor, si_extent / 2)
+        bin_factor = args.bin_factor or scan.det["bin_factor"]
+        rows_ok = detector_rows(scan, bin_factor, si_extent / 2)
         det = scan.det
         half_u, half_v = (det["nu"] - 1) / 2 * det["spacing"], (det["nv"] - 1) / 2 * det["spacing"]
 
@@ -185,7 +188,7 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
                 for j, ks in enumerate(pairs):
                     views, imgs = [], []
                     for k in ks:
-                        (G, u, v, shape), img = scan.view(k, args.bin_factor)
+                        (G, u, v, shape), img = scan.view(k, bin_factor)
                         keep = torch.from_numpy(rows_ok)
                         h = int(keep.sum())
                         u, v = u.view(shape)[keep].flatten(), v.view(shape)[keep].flatten()
@@ -215,19 +218,25 @@ def main():
     p.add_argument("root", type=Path, help=".../MonteCarloDatasets (projections and priors)")
     p.add_argument("gt_root", type=Path, help=".../MonteCarloDatasets of the ground-truth archive")
     p.add_argument("out", type=Path)
-    p.add_argument("--set", default="Validation")
+    p.add_argument("--set", default="Validation", help="Monte Carlo: Validation; clinical sets: ''")
     p.add_argument("--plan-bin", type=int, default=6, help="planning phase: 6 = end exhale")
     p.add_argument("--target-bins", type=int, nargs="+", default=[6, 1])
-    p.add_argument("--kinds", nargs="+", default=["NS", "SC"])
+    p.add_argument("--kinds", nargs="+", default=["NS", "SC", "CV", "CE"])
     p.add_argument("--starts", type=float, nargs="+", default=[0, 90, 180, 270])
     p.add_argument("--size", type=int, default=112)
     p.add_argument("--spacing", type=float, default=4.0)
-    p.add_argument("--bin-factor", type=int, default=4)
+    p.add_argument("--bin-factor", type=int, default=0, help="0: per detector (~3 mm pixels)")
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rows = []
+    if (args.out / "index.csv").exists():  # several datasets can share one output directory
+        with open(args.out / "index.csv") as f:
+            done = {(r["scan"], r["bin"]) for r in csv.DictReader(f)}
+            f.seek(0)
+            rows = [r for r in csv.DictReader(f)]
+        print(f"appending to {len(rows)} existing rows ({len(done)} scan-bins)")
     for pdir in sorted((args.root / args.set).iterdir()):
-        if pdir.is_dir():
+        if pdir.is_dir() and pdir.name.startswith("P"):
             rows += process_patient(pdir, args.gt_root, args.root, args.out, args)
     keys = list(dict.fromkeys(k for r in rows for k in r))
     with open(args.out / "index.csv", "w", newline="") as f:

@@ -36,12 +36,13 @@ def main():
     p.add_argument("--n-views", type=int, default=4)
     p.add_argument("--size", type=int, default=112)
     p.add_argument("--spacing", type=float, default=4.0)
-    p.add_argument("--bin-factor", type=int, default=4)
+    p.add_argument("--bin-factor", type=int, default=0, help="0: per detector")
     p.add_argument("--out", type=Path, default=Path("runs/spare_check.png"))
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = p.parse_args()
 
     scan = Scan(args.scan)
+    args.bin_factor = args.bin_factor or scan.det["bin_factor"]
     arr, aff = read_mha_ras(args.volume)
     arr = arr.astype(np.float32)
     if args.mu:  # attenuation -> HU with water = median of the soft-tissue range

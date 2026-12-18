@@ -18,7 +18,16 @@ IEC_TO_RAS_4[:3, :3] = IEC_TO_RAS.numpy()
 
 # Monte Carlo datasets (README_DataInfo.txt): 512 x 384 pixels of 0.776 mm, SID 1000, SDD 1500,
 # half-fan (lateral detector offset 148 mm, already inside the RTK matrices).
-MC_DETECTOR = {"nu": 512, "nv": 384, "spacing": 0.776}
+MC_DETECTOR = {"nu": 512, "nv": 384, "spacing": 0.776, "bin_factor": 4}
+# Clinical datasets (SPARE paper, Table 1): Varian half-fan, Elekta full-fan (SDD 1536 in the XML).
+VARIAN_DETECTOR = {"nu": 1024, "nv": 768, "spacing": 0.388, "bin_factor": 8}
+ELEKTA_DETECTOR = {"nu": 512, "nv": 512, "spacing": 0.8, "bin_factor": 4}
+DETECTORS = {"MC": MC_DETECTOR, "CV": VARIAN_DETECTOR, "CE": ELEKTA_DETECTOR}
+
+
+def detector_for(scan_name: str) -> dict:
+    """Detector of a scan from its SPARE name prefix (MC_, CV_, CE_)."""
+    return DETECTORS[scan_name.split("_")[0]]
 
 
 def read_mha(path):
@@ -44,9 +53,9 @@ def read_projection(path, nu, nv):
 class Scan:
     """One SPARE cone-beam scan: geometry, respiratory bins, projections on demand."""
 
-    def __init__(self, scan_dir, detector=MC_DETECTOR):
+    def __init__(self, scan_dir, detector=None):
         self.dir = Path(scan_dir)
-        self.det = detector
+        self.det = detector or detector_for(self.dir.name)
         self.geom = parse_geometry(self.dir / "Proj" / "Geometry.xml")
         self.bins = np.array([int(float(x)) for x in (self.dir / "Proj" / "RespBin.csv").read_text().split()])
         self.angles = np.array(self.geom["angles"])
