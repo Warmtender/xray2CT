@@ -140,6 +140,12 @@ def process_patient(pdir: Path, gt_root: Path, root: Path, out: Path, args) -> l
     target = prior / "ITV.mha" if (prior / "ITV.mha").exists() else prior / "PTV_1.mha"  # Elekta: PTV only
     itv_raw, itv_aff = read_mha_ras(target)
     assert np.allclose(itv_aff, plan_aff) and itv_raw.shape == plan_raw.shape
+    if pid.split("_")[0] in ("CV", "CE"):  # clinical priors are in the planning-CT frame, not the
+        # treatment frame: put the target centroid at the isocenter, as the plan isocenter is
+        c = (plan_aff @ np.append(np.argwhere(itv_raw > 0).mean(0), 1))[:3]
+        plan_aff = plan_aff.copy()
+        plan_aff[:3, 3] -= c
+        itv_aff = plan_aff
     tumor_hi = tumor_mask(itv_raw > 0, plan_hu)  # native resolution
     tumor_ras = (plan_aff @ np.c_[np.argwhere(tumor_hi), np.ones(tumor_hi.sum())].T).T[:, :3]
     center_ras = tumor_ras.mean(0)
