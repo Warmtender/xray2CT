@@ -166,3 +166,24 @@ def bone_align(fixed: torch.Tensor, moving: torch.Tensor, iters=150, lr=0.1):
     with torch.no_grad():
         u = field()
         return u, ncc3(warp(bm, u), bf).item()
+
+
+def couch_mask(mu: torch.Tensor, threshold=0.5) -> torch.Tensor:
+    """External objects (CT couch, pads) to remove: any non-air voxel (mu > 0.05) outside the patient
+    (carbon couch tops are only ~ -600 HU). Patient: dense voxels (mu > 0.5); in each axial slice, an opening with a vertical (anterior-posterior) segment of 4 voxels
+    (16 mm) deletes thin horizontal plates such as the couch top, which can touch the back; the
+    patient is the largest remaining component, and the region kept is its convex hull grown by
+    2 voxels, so the skin and dense islands inside the lungs (nodules, vessels) are kept."""
+    import numpy as np
+    from scipy import ndimage
+    from skimage.morphology import convex_hull_image
+
+    x = (mu > threshold).cpu().numpy()
+    inside = np.zeros_like(x)
+    seg = np.ones((1, 4), dtype=bool)  # (i, j) plane: 4 voxels along j (anterior-posterior)
+    for k in range(x.shape[2]):
+        lab, n = ndimage.label(ndimage.binary_opening(x[:, :, k], structure=seg))
+        if n:
+            body = lab == 1 + int(np.argmax(ndimage.sum(lab > 0, lab, range(1, n + 1))))
+            inside[:, :, k] = ndimage.binary_dilation(convex_hull_image(body), iterations=2)
+    return (mu > 0.05) & ~torch.from_numpy(inside).to(mu.device)  # anything but air, outside the patient
