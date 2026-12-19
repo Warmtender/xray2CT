@@ -587,3 +587,17 @@ weaker than in Monte Carlo; reported with its NCC). Detector conventions re-chec
   breathe). The originally registered rule is reported as a sensitivity analysis.
 - Varian P3–P5 projections are 1006 × 750 (754 500 floats; the README says 1008 × 752); geometry
   re-checked: NCC 0.93 (P3), 0.96 (P1) for the same "centered, no flip" convention.
+
+### SPARE clinical, first run (bone-only setup): not conclusive, ground truth broken
+
+With the bone-only setup, the pre-fixed reliability rule kept 31/124 pairs (5/10 patients) at bin 6;
+on them rigid + grad 4.5 mm vs rigid + NCC 6.7 vs none 6.8 (per patient; p = 0.06 vs NCC, the
+smallest p a two-sided Wilcoxon can give with 5 patients is 0.0625: the rule left too few patients
+to ever reject). Same order of methods as Monte Carlo, not confirmed. Visual QC then showed the
+cause of the excluded cases: the bone-only setup locked onto the wrong vertebral level (spine is
+periodic) — e.g. CV P5 plan at shoulder level vs mid-thorax CBCT (~80 mm SI), CE P1 liver vs lung.
+Lesson: on clinical data the reference (prior → FDK CBCT) is the bottleneck, not the 2D/3D method.
+Fix (decided from QC, before any new registration result): setup on the whole anatomy (HU clipped
+to ±1000, lungs and diaphragm disambiguate the level) inside the CBCT volume; every scan inspected
+visually (`scripts/spare_qc.py`) before the registration is re-run. Power note for the re-run: with
+n patients a two-sided Wilcoxon cannot go below 2/2^n (n = 5: 0.0625; n ≥ 6 needed for p < 0.05).
