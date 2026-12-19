@@ -141,16 +141,22 @@ def save_plan(name, plan_hu, plan_aff, tumor_hi, dst, out, args):
     return name, tum
 
 
-def bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, half=75.0, search=60.0):
-    """Translation T (4x4, RAS mm) aligning the planning CT on the bones of the treatment-day volume,
-    as image-guided setup with a translational couch does: plan affine T^-1 @ plan_aff puts the plan
-    in the treatment frame. Bones (HU > 150) are compared in a box of +-half mm around the isocenter
-    (the day's CBCT has a small field of view), same NCC search as tumor_shift (2 mm, then 1 mm)."""
-    bone = lambda hu: np.clip(hu - 150.0, 0, 1000).astype(np.float32)  # noqa: E731
-    box = np.array([[-half] * 3, [half] * 3])
-    s, ncc = tumor_shift(bone(plan_hu), plan_aff, bone(gt_hu), gt_aff, box, margin=0.0, search=search)
+def bony_setup(plan_hu, plan_aff, gt_hu, gt_aff, half=75.0, search=60.0, margin=20.0):
+    """Translation T (4x4, RAS mm) aligning the planning CT on the anatomy of the treatment-day
+    volume, as image-guided setup with a translational couch does: plan affine T^-1 @ plan_aff puts
+    the plan in the treatment frame.
+
+    Whole anatomy, not bones only: the spine is periodic (a vertebra every 25-30 mm) and bone-only
+    matching locked onto the wrong level on clinical CBCTs; lungs, heart and diaphragm remove the
+    ambiguity. Compared region: +-half mm around the isocenter, inside the CBCT volume minus margin
+    (its reconstructed field of view is small); NCC search as tumor_shift (2 mm, then 1 mm)."""
+    clip = lambda hu: np.clip(hu, -1000.0, 1000.0).astype(np.float32)  # noqa: E731
+    ext = np.c_[gt_aff[:3, :3] @ np.zeros(3), gt_aff[:3, :3] @ (np.array(gt_hu.shape) - 1.0)].T + gt_aff[:3, 3]
+    lo = np.maximum(ext.min(0) + margin, -half)
+    hi = np.minimum(ext.max(0) - margin, half)
+    s, ncc = tumor_shift(clip(plan_hu), plan_aff, clip(gt_hu), gt_aff, np.array([lo, hi]), margin=0.0, search=search)
     T = np.eye(4)
-    T[:3, 3] = -s  # day bones = plan bones moved by +s; T maps treatment-frame points to plan points
+    T[:3, 3] = -s  # day anatomy = plan anatomy moved by +s; T maps treatment-frame points to plan points
     return T, float(ncc)
 
 
