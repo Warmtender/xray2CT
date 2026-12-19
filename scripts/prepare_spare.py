@@ -64,9 +64,12 @@ def sample(arr, aff, dst, shape, cval=-1000.0):
                                     cval=cval, mode="constant").astype(np.float32)
 
 
-def ncc_map(search, tpl):
-    """NCC of tpl at every valid position in search (both 3D float tensors) -> (output volume)."""
+def ncc_map(search, tpl, min_var_frac=0.05):
+    """NCC of tpl at every valid position in search (both 3D float tensors) -> (output volume).
+    Windows with less than min_var_frac of the template's variance (flat regions, e.g. outside the
+    CBCT volume) get -1: there the normalization divides by ~0 and the NCC explodes."""
     t = tpl - tpl.mean()
+    t_energy = t.square().sum()
     t = t / (t.norm() + 1e-6)
     s = search[None, None]
     num = F.conv3d(s, t[None, None])[0, 0]
@@ -74,8 +77,9 @@ def ncc_map(search, tpl):
     n = tpl.numel()
     s1 = F.conv3d(s, ones)[0, 0]
     s2 = F.conv3d(s * s, ones)[0, 0]
-    den = (s2 - s1 * s1 / n).clamp_min(1e-6).sqrt()
-    return num / den
+    var = s2 - s1 * s1 / n
+    ok = var > min_var_frac * t_energy
+    return torch.where(ok, num / var.clamp_min(1e-6).sqrt(), torch.full_like(num, -1.0))
 
 
 def tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras, margin=10.0, search=40.0, init=None):
