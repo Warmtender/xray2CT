@@ -66,26 +66,36 @@ def sample(arr, aff, dst, shape, cval=-1000.0):
 
 def ncc_map(search, tpl, min_var_frac=0.05):
     """NCC of tpl at every valid position in search (both 3D float tensors) -> (output volume).
-    Windows with less than min_var_frac of the template's variance (flat regions, e.g. outside the
-    CBCT volume) get -1: there the normalization divides by ~0 and the NCC explodes."""
-    t = tpl - tpl.mean()
-    t_energy = t.square().sum()
-    t = t / (t.norm() + 1e-6)
-    s = search[None, None]
-    num = F.conv3d(s, t[None, None])[0, 0]
-    ones = torch.ones_like(tpl)[None, None]
-    n = tpl.numel()
-    s1 = F.conv3d(s, ones)[0, 0]
-    s2 = F.conv3d(s * s, ones)[0, 0]
+    Windows whose variance is below min_var_frac of the 90th percentile of window variances (flat
+    regions, e.g. outside the CBCT volume) get -1: there the normalization divides by ~0 and the NCC explodes.
+    The threshold is relative to the search volume itself: CBCT and CT intensity ranges differ.
+
+    float64 FFT correlation on centered data: the window variance is a difference of two sums of
+    ~n * mean^2, and in float32 a low-contrast CBCT window's variance vanished in the rounding
+    (n ~ 1e6 voxels); torch's float64 conv3d on CPU needs a huge unfolded buffer, FFT does not."""
+    from scipy.signal import fftconvolve
+    tp = np.asarray(tpl, dtype=np.float64)
+    sr = np.asarray(search, dtype=np.float64)
+    sr = sr - sr.mean()
+    t = tp - tp.mean()
+    t = t / (np.linalg.norm(t) + 1e-12)
+    corr = lambda a, k: fftconvolve(a, k[::-1, ::-1, ::-1], mode="valid")  # noqa: E731
+    ones = np.ones_like(tp)
+    n = tp.size
+    num = corr(sr, t)
+    s1 = corr(sr, ones)
+    s2 = corr(sr * sr, ones)
     var = s2 - s1 * s1 / n
-    ok = var > min_var_frac * t_energy
-    return torch.where(ok, num / var.clamp_min(1e-6).sqrt(), torch.full_like(num, -1.0))
+    ok = var > min_var_frac * np.percentile(var, 90)
+    out = np.where(ok, num / np.sqrt(np.clip(var, 1e-12, None)), -1.0)
+    return torch.from_numpy(out.astype(np.float32))
 
 
 def tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras, margin=10.0, search=40.0, init=None):
     """True tumor translation (RAS mm) from the planning CT to the ground truth, and the peak NCC."""
     lo, hi = tumor_ras.min(0) - margin, tumor_ras.max(0) + margin
     best = np.zeros(3) if init is None else np.asarray(init, float)
+    gt_med = np.median(gt_hu[::4, ::4, ::4])
     for step, rng in ((2.0, search), (1.0, 3.0)):
         t_aff, t_shape = box_grid(lo, hi, step)
         tpl = torch.from_numpy(sample(plan_hu, plan_aff, t_aff, t_shape))
@@ -93,7 +103,8 @@ def tumor_shift(plan_hu, plan_aff, gt_hu, gt_aff, tumor_ras, margin=10.0, search
         s_aff[:3, 3] = lo + best - rng
         r = int(round(rng / step))
         s_shape = tuple(n + 2 * r for n in t_shape)
-        srch = torch.from_numpy(sample(gt_hu, gt_aff, s_aff, s_shape))
+        # outside the day's volume: its median, not air, so its edge is not a strong fake structure
+        srch = torch.from_numpy(sample(gt_hu, gt_aff, s_aff, s_shape, cval=float(gt_med)))
         m = ncc_map(srch, tpl)  # (2r+1)^3, index i <-> shift best - rng + i * step
         i = np.unravel_index(int(m.argmax()), m.shape)
         sub = np.zeros(3)
