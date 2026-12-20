@@ -601,3 +601,21 @@ Fix (decided from QC, before any new registration result): setup on the whole an
 to ±1000, lungs and diaphragm disambiguate the level) inside the CBCT volume; every scan inspected
 visually (`scripts/spare_qc.py`) before the registration is re-run. Power note for the re-run: with
 n patients a two-sided Wilcoxon cannot go below 2/2^n (n = 5: 0.0625; n ≥ 6 needed for p < 0.05).
+
+## SPARE Monte Carlo: number of projections (exploratory, data already seen)
+
+Sets of 4 projections over 90° and 8 over 180° in the same respiratory bin, compared with the 2
+orthogonal views **on the same scan-bins** (8-view sets exist only where the tumor stays on the
+half-fan detector in every view, an easier subset: comparing against all 2-view cases would mix
+"more views" with "easier cases"). NS + SC, bins 6 + 1 pooled; per-scan-bin mean, then per patient;
+p = paired Wilcoxon over patients.
+
+| Method | 2 → 4 views (90°) | 2 → 8 views (180°) |
+|---|---|---|
+| Rigid + NCC | 7.87 → 7.36 mm (7/9 better, p = 0.07) | 7.59 → 7.03 (7/8, p = 0.06) |
+| Rigid + grad | 4.80 → 4.62 (7/9, p = 0.13) | 4.56 → 4.42 (4/8, p = 0.31) |
+| **Deform + grad** | **3.35 → 2.78** (7/9, p = 0.02) | **3.23 → 2.52** (7/8, p = 0.02) |
+
+The rigid estimate is already determined by 2 views (6 parameters); the deformable one (3 × 7³
+control displacements) is under-determined and gains ~0.6–0.7 mm from more angles. To confirm on
+held-out data (e.g. the SPARE clinical sets or the Monte Carlo training set) before claiming it.
