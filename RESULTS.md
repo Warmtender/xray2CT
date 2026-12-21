@@ -649,3 +649,28 @@ left after the ideal bony setup is small at end exhale: median 2.8 mm (bin 6), 5
   bony setup to ~0.5 mm, and NCC must be avoided; beating a CBCT-based setup on tumor position needs
   the deformable model to work reliably (it does on Varian, not on Elekta) and more motion to
   recover than end-exhale offers.
+
+## Tumor-focused registration: protocol fixed before any result on real data (2026-12-21)
+
+Every result so far points at the same lever: the tumor moves relative to the bones, the rigid
+model cannot follow it, and the 7³ whole-thorax deformation is under-determined by 2 views (it
+gains from more views, fails on Elekta, breaks under physics mismatch). `--method tumor`
+(`scripts/rt_eval.py`): rigid + grad as before, then a **local translation of the tumor region**
+(3 parameters) on top of the frozen rigid field, with weight w(x) = exp(−d²/2σ²) (d = distance to
+the planning tumor, σ = `--tumor-sigma`), Gaussian prior on the translation (`--tumor-prior`), and
+the similarity computed only in the detector boxes where the tumor projects (± `--roi-margin` px).
+Two views triangulate a 3D point well: 3 parameters seen in 2 views are well determined.
+
+- **Defaults fixed a priori:** σ = 10 mm, prior 5 mm, margin 8 px, gradient correlation, same
+  optimizer as the other methods (200 + 200 Adam iterations).
+- **Dev check (4D-Lung dev patients only, `all` physics, grad):** intra (phase 50 → 0) and inter
+  sessions (`--body-only`). Grid σ ∈ {5, 10, 20} mm × prior ∈ {5, 10} mm, with rigid + grad and
+  deform + grad as references. Decision rule: keep the defaults unless another setting lowers the
+  mean tumor error by more than 0.5 mm on **both** dev sets (the 5-patient dev set misled twice).
+- **Confirmatory test, run once with the frozen setting:**
+  - Primary (SPARE clinical, primary set of the clinical protocol above, 9 patients, per-patient
+    mean over bins 6 and 1): H1 tumor + grad < rigid + grad; H2 tumor + grad < ideal bony setup
+    ("none"). Paired Wilcoxon over patients, two-sided, α = 0.05 each (n = 9: minimum p 0.004).
+  - Secondary: SPARE Monte Carlo SC and NS (9 patients, bins pooled); 4D-Lung test patients, intra
+    and inter, `all` physics. Same two comparisons.
+  - These data were used before for other methods, never for this one; nothing will be tuned on them.

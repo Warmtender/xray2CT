@@ -12,6 +12,11 @@ Methods (--method) estimate u from the planning CT and the radiographs only:
   rigid    6-DoF rigid 2D/3D registration (current clinical practice);
   motion   rigid + breathing amplitude along the patient's own motion model (as from a 4D planning CT);
   deform   rigid, then rigid + generic smooth deformation (--ctrl^3 control grid);
+  tumor    rigid, then a local translation of the tumor region (3 parameters) on top of the frozen
+           rigid field, weighted by w(x) = exp(-d(x)^2 / 2 sigma^2) with d the distance to the
+           planning tumor (--tumor-sigma), measured only in the detector region where the tumor
+           projects (--roi-margin): the tumor moves relative to the bones, and 2 views triangulate
+           a local 3D translation far better than a whole-thorax deformation;
   oracle   u = u_true (sanity check: errors 0).
 Metrics (mm): tumor centroid error, mean field error in the lungs, in the tumor, in the vertebrae;
 tumor Dice; PSNR of the warped planning CT against the treatment-day CT.
@@ -45,11 +50,13 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
+from scipy.ndimage import distance_transform_edt
 
 from xray2ct.data import hu_to_mu
 from xray2ct.dataset import Projector
-from xray2ct.deform import (HEART, LUNG, TUMOR, bone_align, couch_mask, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
+from xray2ct.deform import (HEART, LUNG, SPACING, TUMOR, bone_align, couch_mask, breathing_disp, ctrl_disp, insert_tumor, lung_from_ct, mask_centroid,
                             rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
@@ -63,7 +70,7 @@ VERTEBRAE = 9
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "oracle"], default="rigid")
+    p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "tumor", "oracle"], default="rigid")
     p.add_argument("--dataset", choices=["synthetic", "4dlung", "spare"], default="synthetic")
     p.add_argument("--kind", choices=["NS", "SC", "CV", "CE"], default="NS",
                    help="spare: Monte Carlo without (NS) / with (SC) scatter, clinical Varian (CV) / Elekta (CE)")
@@ -94,6 +101,12 @@ def parse_args():
     p.add_argument("--lr", type=float, default=0.1)
     p.add_argument("--prior-weight", type=float, default=0.01, help="weight of the Gaussian priors (0 = off)")
     p.add_argument("--def-sigma", type=float, default=3.0, help="deform: prior std of control displacements, mm")
+    p.add_argument("--tumor-sigma", type=float, default=10.0,
+                   help="tumor: fall-off (mm) of the local translation's weight outside the tumor")
+    p.add_argument("--tumor-prior", type=float, default=5.0, help="tumor: prior std of the local translation, mm")
+    p.add_argument("--roi-margin", type=int, default=8,
+                   help="tumor: margin (detector pixels) around the tumor's projected bounding box")
+    p.add_argument("--tag", default="", help="suffix of the output tag (hyperparameter sweeps)")
     p.add_argument("--out", default="runs/rt")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
@@ -235,11 +248,65 @@ def optimize(objective, params, iters, lr):
     return loss.item()
 
 
+def tumor_weight(lab0, sigma_mm):
+    """w(x) = 1 in the planning tumor, Gaussian fall-off with the distance to it outside."""
+    tumor = (lab0 == TUMOR).cpu().numpy()
+    if not tumor.any():
+        raise ValueError("no tumor label in the planning CT")
+    d = distance_transform_edt(~tumor) * SPACING
+    return torch.from_numpy(np.exp(-0.5 * (d / sigma_mm) ** 2)).float().to(lab0.device)
+
+
+def tumor_rois(proj, pose, w, margin):
+    """Per view, the detector box (r0, r1, c0, c1) where the core of the weight (w > 0.5) projects."""
+    with torch.no_grad():
+        p = proj((w > 0.5).float()[None], pose)[0]  # (K, H, W)
+    rois = []
+    for img in p:
+        rows, cols = torch.nonzero(img > 1e-3 * img.max(), as_tuple=True)
+        h, wd = img.shape
+        r0, r1 = max(int(rows.min()) - margin, 0), min(int(rows.max()) + margin + 1, h)
+        c0, c1 = max(int(cols.min()) - margin, 0), min(int(cols.max()) + margin + 1, wd)
+        rois.append((r0, r1, c0, c1))
+    return rois
+
+
+def roi_similarity(sim, drr, imgs, rois):
+    """Mean similarity over the per-view tumor boxes."""
+    return torch.stack([sim(d[None, r0:r1, c0:c1], i[None, r0:r1, c0:c1])
+                        for d, i, (r0, r1, c0, c1) in zip(drr, imgs, rois)]).mean()
+
+
+def estimate_tumor(mu0, lab0, imgs, proj, pose, args, u_rigid):
+    """Local translation of the tumor region on top of the frozen rigid field (see --method tumor)."""
+    w = tumor_weight(lab0, args.tumor_sigma)
+    rois = tumor_rois(proj, pose, warp(w, u_rigid), args.roi_margin)
+    t = torch.zeros(3, device=mu0.device, requires_grad=True)  # units of TRANS_UNIT mm
+    sim = SIMILARITIES[args.sim]
+
+    def field():
+        return u_rigid + w[..., None] * (TRANS_UNIT * t)
+
+    def f():
+        loss = 1 - roi_similarity(sim, proj(warp(mu0, field())[None], pose)[0], imgs, rois)
+        if args.prior_weight:
+            loss = loss + args.prior_weight * 0.5 * (TRANS_UNIT * t / args.tumor_prior).square().mean()
+        return loss
+
+    with torch.enable_grad():
+        optimize(f, [t], args.iters, args.lr)
+    with torch.no_grad():
+        return field()
+
+
 def estimate(method, mu0, lab0, imgs, proj, pose, args):
     """Estimated field u (N, N, N, 3) from the planning CT and the radiographs imgs (K, H, W)."""
     n, dev = mu0.shape[-1], mu0.device
     if method == "none":
         return torch.zeros(n, n, n, 3, device=dev)
+    if method == "tumor":
+        u_rigid = estimate("rigid", mu0, lab0, imgs, proj, pose, args)
+        return estimate_tumor(mu0, lab0, imgs, proj, pose, args, u_rigid)
     rot = torch.zeros(3, device=dev, requires_grad=True)
     trans = torch.zeros(3, device=dev, requires_grad=True)
     amp = torch.zeros(1, device=dev, requires_grad=True)
@@ -377,6 +444,8 @@ def main():
         args.split += f"_v{args.views}"
     if args.body_only:
         args.split += "_body"
+    if args.tag:
+        args.split += f"_{args.tag}"
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
