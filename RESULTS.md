@@ -619,3 +619,33 @@ p = paired Wilcoxon over patients.
 The rigid estimate is already determined by 2 views (6 parameters); the deformable one (3 × 7³
 control displacements) is under-determined and gains ~0.6–0.7 mm from more angles. To confirm on
 held-out data (e.g. the SPARE clinical sets or the Monte Carlo training set) before claiming it.
+
+### SPARE clinical, final run (whole-anatomy setup, fixed truth): results
+
+Truth pipeline fixed and regression-tested (`tests/test_spare_truth.py`), every scan inspected
+visually before opening the results. Primary set (rule above): 97/122 pairs, 9/10 patients at
+bin 6 (excluded: CE P3 entirely — an abdominal target with no CBCT contrast, truth NCC 0.25–0.40 —
+and 13 pairs of CV P2/P3). The originally registered rule gives the same set here. Tumor motion
+left after the ideal bony setup is small at end exhale: median 2.8 mm (bin 6), 5.7 mm (bin 1).
+
+| Bin 6, per patient (n = 9) | Mean (mm) | > 5 mm (pairs) | vs rigid + NCC | vs ideal bony setup |
+|---|---|---|---|---|
+| Ideal bony setup ("none": the plan placed on the day's CBCT bones) | 4.42 | 22 % | | |
+| Rigid + NCC | 8.14 | 65 % | | 1/9 better |
+| **Rigid + grad** | **4.95** | 36 % | **9/9 better, p = 0.0039** | 3/9 better, p = 0.25 |
+| Deform + grad | 5.13 | 23 % | 6/9, p = 0.07 | 4/9, p = 0.91 |
+
+- **Confirmatory hypothesis 1 confirmed on clinical projections**: rigid + grad beats rigid + NCC in
+  9/9 patients (p = 0.0039), as on Monte Carlo. Intensity NCC degrades the setup by ~4 mm on real
+  kV images; gradient correlation does not.
+- **Confirmatory hypothesis 2 not confirmed**: rigid + grad does not beat the ideal bony setup
+  (4.95 vs 4.42 mm). Note this baseline is strong by construction: it is a 3D/3D registration on the
+  full CBCT, and the 2-view methods start from it; with ~3 mm of residual tumor motion there is
+  little to gain, and the 2-view rigid estimate adds ~0.5 mm of noise.
+- Vendors: Varian (n = 5) deform + grad 2.83 vs bony 3.71 mm (3/5, p = 0.44; 6 % of pairs > 5 mm
+  vs 14 %); Elekta (n = 4) deform + grad fails (8.0 mm; full-fan small-FOV images, PTV-derived
+  tumor masks). Bin 1 (inhale, more tumor motion): deform + grad 4.93 vs bony 5.66 mm (4/9, n.s.).
+- Reading: on clinical data, 2 kV projections with gradient correlation reproduce a CBCT-quality
+  bony setup to ~0.5 mm, and NCC must be avoided; beating a CBCT-based setup on tumor position needs
+  the deformable model to work reliably (it does on Varian, not on Elekta) and more motion to
+  recover than end-exhale offers.
