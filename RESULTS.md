@@ -674,3 +674,12 @@ Two views triangulate a 3D point well: 3 parameters seen in 2 views are well det
   - Secondary: SPARE Monte Carlo SC and NS (9 patients, bins pooled); 4D-Lung test patients, intra
     and inter, `all` physics. Same two comparisons.
   - These data were used before for other methods, never for this one; nothing will be tuned on them.
+
+**Dev check result (4D-Lung dev, intra phase 50 → 0, `all` physics, grad, 5 sessions).** Tumor error,
+mean (mm): rigid + grad 4.22, deform + grad 3.79; tumor method σ/prior 5/5 **2.79**, 5/10 3.58,
+**10/5 (default) 3.34**, 10/10 4.28, 20/5 3.80, 20/10 4.56. Inter-session dev set: **empty** (each dev
+patient has a single session; the protocol should have checked this). The decision rule required a
+> 0.5 mm gain on both dev sets; it cannot be met, so the **a priori defaults are kept (σ 10 mm,
+prior 5 mm)**, although σ 5 mm looked 0.55 mm better on 5 sessions (the 5-session dev set misled
+twice before). Observed on dev, not used for any choice: the tighter prior (5 mm) beat 10 mm at
+every σ. Inter-session results are therefore test-only, as planned.
