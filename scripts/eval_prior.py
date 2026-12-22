@@ -37,6 +37,8 @@ def main():
     p.add_argument("--samples", type=int, default=8)
     p.add_argument("--limit", type=int, default=80, help="held-out fields evaluated (evenly spaced)")
     p.add_argument("--out", required=True)
+    p.add_argument("--kind", choices=["intra", "inter", "both"], default="both",
+                   help="fields used (gate M0 passed for intra only: inter fields are not validated)")
     p.add_argument("--device", default="cpu")
     a = p.parse_args()
     fields, data, dev = Path(a.fields), Path(a.data), torch.device(a.device)
@@ -45,6 +47,8 @@ def main():
         with open(f) as fh:
             rows += list(csv.DictReader(fh))
     folds = patient_folds(r["patient"] for r in rows)
+    kind_ok = lambda r: a.kind == "both" or r["kind"] == a.kind  # noqa: E731
+    rows = [r for r in rows if kind_ok(r)]
     held = sorted((r for r in rows if folds[r["patient"]] == a.fold), key=lambda r: r["id"])
     held = held[:: max(1, len(held) // a.limit)][: a.limit]
     ck = torch.load(a.diffusion, weights_only=False, map_location=dev)

@@ -34,6 +34,8 @@ def parse_args():
     p.add_argument("--ema", type=float, default=0.999)
     p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--kind", choices=["intra", "inter", "both"], default="both",
+                   help="fields used (gate M0 passed for intra only: inter fields are not validated)")
     p.add_argument("--device", default="cpu")
     return p.parse_args()
 
@@ -79,6 +81,8 @@ def main():
         with open(f) as fh:
             rows += list(csv.DictReader(fh))
     folds = patient_folds(r["patient"] for r in rows)
+    kind_ok = lambda r: a.kind == "both" or r["kind"] == a.kind  # noqa: E731
+    rows = [r for r in rows if kind_ok(r)]
     train = [r for r in rows if folds[r["patient"]] != a.fold]
     held = [r for r in rows if folds[r["patient"]] == a.fold]
     c = torch.load(fields / f"{rows[0]['id']}.pt", weights_only=False)["ctrl"].shape[-1]

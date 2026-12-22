@@ -731,3 +731,25 @@ and 2.3 → 0.7 mm, folds ≤ 0.005 % of voxels.
 After: 1.08–1.27 mm for every setting, lung Dice 0.975–0.979 (before 0.951), folds ≤ 0.002 %.
 Lowest median 1.08 mm (reg 0.3, window 9); within 0.1 mm, the strongest regularization is reg 3 /
 window 9 (1.11 mm, no folding at all: Jacobian > 0 everywhere) → **frozen: reg 3, window 9**.
+
+**Gate M0 (all 1074 pairs, reg 3 / window 9).** Tumor centroid of the planning contour carried by
+the field vs the target's own contour, median:
+- intra-session (720 pairs, 666 with a tumor in both): 1.13 → **1.17 mm** (mean 1.84 → 1.68,
+  p90 3.51), lung Dice 0.950 → 0.974, folds ~0 → **pass**. The median does not drop because the
+  phase contours are nearly identical already (tumor Dice 0.91 before registration: they were
+  probably propagated from one phase); the lung Dice shows the fields do follow the breathing.
+- inter-session (354 pairs): 5.50 → **2.98 mm** (p90 7.4), tumor Dice 0.64 → 0.73, folds 0.15 % on
+  average (Jacobian ≤ 0 somewhere in 137 pairs) → **fail**. Still 2.84 mm on the 136 pairs whose
+  tumor volume changed ≤ 20 % (exploratory): registration error and independently drawn contours
+  cannot be separated here.
+- Decision (plan: no unvalidated training data): **the prior is trained on intra-session fields
+  only** for now; inter-session fields need a better registration or another validation
+  (landmarks) before use.
+
+## Diffusion prior, step M1: PCA baselines (protocol)
+
+Population PCA of the intra-session fields, K = 10 modes (fixed a priori), one prior per fold
+trained without the fold's patients. 2D/3D test on fold 0 (= the dev patients, prior trained on
+the 15 others): 4D-Lung dev intra, `all` physics, grad, target phases 0, 10, 20, 80, 90 % (25 cases,
+5 sessions). Gate: PCA mean tumor error < deform + grad (free 7³ grid) on these 25 cases; otherwise
+the learned-prior route is reconsidered before training the diffusion model further.
