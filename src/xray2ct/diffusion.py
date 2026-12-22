@@ -97,8 +97,16 @@ class EDM(nn.Module):
         c_in = 1 / (s ** 2 + sd ** 2).sqrt()
         return c_skip * x + c_out * self.net(c_in * x, sigma.log() / 4, cond, kind)
 
-    def loss(self, x0, cond, kind, p_mean=-1.2, p_std=1.2):
-        sigma = (torch.randn(x0.shape[0], device=x0.device) * p_std + p_mean).exp() * self.sigma_data
+    def loss(self, x0, cond, kind, p_mean=-1.2, p_std=1.2, sigma_min=0.02, sigma_max_rel=20.0):
+        """Noise levels: half EDM's log-normal (relative to sigma_data), half log-uniform over the
+        whole sampling range [sigma_min, sigma_max_rel * sigma_data]. The log-normal alone almost
+        never reaches the sampler's first levels (> 8 sigma_data), where the untrained denoiser
+        collapsed the samples towards zero (gate M2, first run)."""
+        b, dev = x0.shape[0], x0.device
+        lognormal = (torch.randn(b, device=dev) * p_std + p_mean).exp() * self.sigma_data
+        lo, hi = math.log(sigma_min), math.log(sigma_max_rel * self.sigma_data)
+        loguniform = (lo + (hi - lo) * torch.rand(b, device=dev)).exp()
+        sigma = torch.where(torch.rand(b, device=dev) < 0.5, lognormal, loguniform)
         s = sigma.view(-1, 1, 1, 1, 1)
         w = (s ** 2 + self.sigma_data ** 2) / (s * self.sigma_data) ** 2
         d = self(x0 + s * torch.randn_like(x0), sigma, cond, kind)
