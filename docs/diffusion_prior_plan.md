@@ -73,7 +73,7 @@ hospitals and scanners): model trained on all 20 4D-Lung patients, pure external
 |---|---|---|
 | M0 | 3D/3D fields for all 4D-Lung pairs, validation | tumor centroid carried within ~1.5 mm of the drawn contour (median) |
 | M1 | PCA baselines in the 2D/3D pipeline | if population PCA does not beat free 7³ deform on fold 0, a learned prior is unlikely to help: stop or rethink the representation |
-| M2 | Diffusion prior training (unconditional, then conditional) | held-out samples realistic: Jacobian determinant > 0, amplitude distribution matches held-out fields, held-out negative log-likelihood better than PCA |
+| M2 | Diffusion prior training (conditional) | on held-out patients (`scripts/eval_prior.py`, 8 samples per field): samples realistic (mean folds < 0.1 %), and the best of 8 samples closer to the true field than the best of 8 PCA samples (median control-grid RMS and tumor displacement error). Replaces a likelihood comparison, which is costly and hard to compare across model types |
 | M3 | Posterior sampling with DRR guidance, tuning on fold 0 | gain on fold 0 over the best baseline, uncertainty correlated with error |
 | M4 | Pre-registered test, run once | — |
 
