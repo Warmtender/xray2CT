@@ -14,6 +14,9 @@ Methods (--method) estimate u from the planning CT and the radiographs only:
   deform   rigid, then rigid + generic smooth deformation (--ctrl^3 control grid);
   pca      rigid, then rigid + a linear motion prior (PCA of real 3D/3D fields, --prior; step M1 of
            docs/diffusion_prior_plan.md): the coefficients of the K modes replace the free grid;
+  diffusion rigid, then samples of the conditional diffusion prior over deformations guided by the
+           radiographs (--diffusion; steps M3/M4 of docs/diffusion_prior_plan.md): field = rigid +
+           mean of the samples; uncertainty = spread of the tumor centroid over the samples (unc_mm);
   tumor    rigid, then a local translation of the tumor region (3 parameters) on top of the frozen
            rigid field, weighted by w(x) = exp(-d(x)^2 / 2 sigma^2) with d the distance to the
            planning tumor (--tumor-sigma), measured only in the detector region where the tumor
@@ -62,6 +65,7 @@ from xray2ct.deform import (HEART, LUNG, SPACING, TUMOR, bone_align, couch_mask,
                             rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
+from xray2ct.diffusion import EDM, cond_grid, sample
 from xray2ct.motion_prior import ctrl_from_coeffs, patient_folds
 from xray2ct.physics import SCENARIOS, bone_mu, degrade
 from xray2ct.rtk import RayProjector
@@ -73,7 +77,7 @@ VERTEBRAE = 9
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "pca", "tumor", "oracle"], default="rigid")
+    p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "pca", "diffusion", "tumor", "oracle"], default="rigid")
     p.add_argument("--dataset", choices=["synthetic", "4dlung", "spare"], default="synthetic")
     p.add_argument("--kind", choices=["NS", "SC", "CV", "CE"], default="NS",
                    help="spare: Monte Carlo without (NS) / with (SC) scatter, clinical Varian (CV) / Elekta (CE)")
@@ -111,6 +115,12 @@ def parse_args():
                    help="tumor: margin (detector pixels) around the tumor's projected bounding box")
     p.add_argument("--prior", help="pca: prior file (scripts/build_pca_prior.py); '{fold}' is replaced by "
                    "the case's patient fold, so a case never meets a prior trained on its patient")
+    p.add_argument("--diffusion", help="diffusion: checkpoint (scripts/train_diffusion.py); '{fold}' as for --prior")
+    p.add_argument("--diff-samples", type=int, default=8)
+    p.add_argument("--diff-steps", type=int, default=40)
+    p.add_argument("--guide-step", type=float, default=0.1, help="diffusion: guidance step per sampling step, mm RMS")
+    p.add_argument("--diff-kind", choices=["intra", "inter"],
+                   help="diffusion: kind of change to sample (default: inter for --pairs inter and SPARE)")
     p.add_argument("--tag", default="", help="suffix of the output tag (hyperparameter sweeps)")
     p.add_argument("--out", default="runs/rt")
     p.add_argument("--seed", type=int, default=0)
@@ -304,11 +314,38 @@ def estimate_tumor(mu0, lab0, imgs, proj, pose, args, u_rigid):
         return field()
 
 
+def estimate_diffusion(mu0, lab0, imgs, proj, pose, args, u_rigid):
+    """Guided samples of the diffusion prior on top of the rigid field; returns (field, extra metrics)."""
+    model, c = args.diffusion_model
+    n, dev, S = mu0.shape[-1], mu0.device, args.diff_samples
+    cond = cond_grid(mu0, lab0 == TUMOR, c)[None].expand(S, -1, -1, -1, -1)
+    kind = torch.full((S,), int(args.diff_kind == "inter"), device=dev)
+    sim = SIMILARITIES[args.sim]
+
+    def guidance(d, i):
+        return sum(sim(proj(warp(mu0, u_rigid + ctrl_disp(d[s], n))[None], pose)[0], imgs) for s in range(S))
+
+    gen = torch.Generator(device=dev).manual_seed(args.seed)
+    x = sample(model, cond, kind, (S, 3, c, c, c), steps=args.diff_steps, guidance=guidance,
+               guide_step=args.guide_step, generator=gen)
+    with torch.no_grad():
+        tumor = (lab0 == TUMOR).float()
+        cents = torch.stack([mask_centroid(warp(tumor, u_rigid + ctrl_disp(x[s], n))) for s in range(S)])
+        u = u_rigid + ctrl_disp(x.mean(0), n)
+        mean_c = mask_centroid(warp(tumor, u))
+    return u, {"unc_mm": cents.var(0).sum().sqrt().item(),
+               "sample_spread_mm": (cents - mean_c).norm(dim=1).mean().item()}
+
+
 def estimate(method, mu0, lab0, imgs, proj, pose, args):
     """Estimated field u (N, N, N, 3) from the planning CT and the radiographs imgs (K, H, W)."""
     n, dev = mu0.shape[-1], mu0.device
     if method == "none":
         return torch.zeros(n, n, n, 3, device=dev)
+    if method == "diffusion":
+        u_rigid = estimate("rigid", mu0, lab0, imgs, proj, pose, args)
+        u, args.extra_metrics = estimate_diffusion(mu0, lab0, imgs, proj, pose, args, u_rigid)
+        return u
     if method == "tumor":
         u_rigid = estimate("rigid", mu0, lab0, imgs, proj, pose, args)
         return estimate_tumor(mu0, lab0, imgs, proj, pose, args, u_rigid)
@@ -460,18 +497,26 @@ def main():
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
-    if args.method == "pca":
-        if not args.prior:
-            raise SystemExit("--method pca needs --prior")
+    if args.method in ("pca", "diffusion"):
+        source = args.prior if args.method == "pca" else args.diffusion
+        if not source:
+            raise SystemExit(f"--method {args.method} needs --{'prior' if args.method == 'pca' else 'diffusion'}")
+        if args.diff_kind is None:
+            args.diff_kind = "inter" if args.pairs == "inter" or args.dataset == "spare" else "intra"
         priors, folds = {}, {}
-        if "{fold}" in args.prior and args.dataset == "4dlung":
+        if "{fold}" in source and args.dataset == "4dlung":
             with open(root / "index.csv") as f:
                 folds = patient_folds(r["patient"] for r in csv.DictReader(f) if r["ok"] == "True")
         def prior_for(cid):  # noqa: E306
-            path = args.prior.format(fold=folds[next(p for p in folds if cid.startswith(p))]) if folds else args.prior
+            path = source.format(fold=folds[next(p for p in folds if cid.startswith(p))]) if folds else source
             if path not in priors:
-                priors[path] = {k: (v.to(args.device) if torch.is_tensor(v) else v)
-                                for k, v in torch.load(path, weights_only=False).items()}
+                d = torch.load(path, weights_only=False, map_location=args.device)
+                if args.method == "pca":
+                    priors[path] = {k: (v.to(args.device) if torch.is_tensor(v) else v) for k, v in d.items()}
+                else:
+                    model = EDM(d["sigma_data"]).to(args.device)
+                    model.load_state_dict(d["ema"])
+                    priors[path] = (model.eval().requires_grad_(False), d["c"])
             return priors[path]
     rows, t0 = [], time.time()
     for i, (cid, plan, target) in enumerate(cases):
@@ -489,18 +534,21 @@ def main():
             case_proj = proj
         if args.method == "pca":
             args.prior_data = prior_for(cid)
+        if args.method == "diffusion":
+            args.diffusion_model = prior_for(cid)
+        args.extra_metrics = {}
         if args.method == "oracle":
             u_est = case["u_true"]
         else:
             u_est = estimate(args.method, case["mu0"], case["lab0"], imgs, case_proj, pose, args)
         m = case_metrics(case, u_est)
-        rows.append({"id": cid} | m | case["truth"])
+        rows.append({"id": cid} | m | args.extra_metrics | case["truth"])
         print(f"[{i + 1}/{len(cases)}] {cid} tumor {m['tumor_err_mm']:.2f} mm, dice {m['tumor_dice']:.2f}, "
               f"lung dice {m['lung_dice']:.3f} ({time.time() - t0:.0f} s)", flush=True)
         if i == 0:
             save_figure(out / f"case_{args.split}.png", case["mu0"], case["mu_k"], warp(case["mu0"], u_est),
                         case["lab0"], u_est)
-    summary = summarize(rows) | {k: v for k, v in vars(args).items() if k not in ("device", "prior_data")}
+    summary = summarize(rows) | {k: v for k, v in vars(args).items() if k not in ("device", "prior_data", "diffusion_model", "extra_metrics")}
     write_rows(out / f"eval_{args.split}_per_subject.csv", rows)
     (out / f"eval_{args.split}.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps({k: round(v, 3) for k, v in summary.items() if isinstance(v, float) and not k.endswith("_std")}, indent=2))

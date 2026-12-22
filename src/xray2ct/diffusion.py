@@ -112,10 +112,12 @@ def edm_sigmas(n, sigma_min, sigma_max, rho=7.0, device=None):
 
 
 def sample(model: EDM, cond, kind, shape, steps=40, sigma_min=0.02, sigma_max=None, guidance=None,
-           generator=None):
+           guide_step=None, generator=None):
     """Draw x (B, 3, c, c, c). guidance(x0_hat, i) -> scalar log-likelihood of the observations given
     the denoised estimate at step i (summed over the batch, step size included); its gradient w.r.t.
-    x_t is added after each ODE step, as in diffusion posterior sampling (no Heun correction then)."""
+    x_t is added after each ODE step, as in diffusion posterior sampling (no Heun correction then).
+    guide_step (mm): if given, the gradient is normalized per sample to this RMS step, which makes
+    the guidance strength independent of the similarity's scale."""
     sigma_max = sigma_max or 20 * model.sigma_data
     device = cond.device
     sig = edm_sigmas(steps, sigma_min, sigma_max, device=device)
@@ -127,6 +129,8 @@ def sample(model: EDM, cond, kind, shape, steps=40, sigma_min=0.02, sigma_max=No
             xg = x.detach().requires_grad_(guidance is not None)
             d = model(xg, sv, cond, kind)
             g = torch.autograd.grad(guidance(d, i), xg)[0] if guidance is not None else 0.0
+        if guidance is not None and guide_step is not None:
+            g = guide_step * g / g.square().mean((1, 2, 3, 4), keepdim=True).sqrt().clamp_min(1e-12)
         d = d.detach()
         dx = (x - d) / s  # probability-flow ODE drift
         x_next = x + (s_next - s) * dx
