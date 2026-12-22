@@ -683,3 +683,30 @@ patient has a single session; the protocol should have checked this). The decisi
 prior 5 mm)**, although σ 5 mm looked 0.55 mm better on 5 sessions (the 5-session dev set misled
 twice before). Observed on dev, not used for any choice: the tighter prior (5 mm) beat 10 mm at
 every σ. Inter-session results are therefore test-only, as planned.
+
+### Tumor-focused registration: confirmatory test (run once, frozen defaults σ 10 mm, prior 5 mm)
+
+Tumor error per patient (mm), mean; p = paired Wilcoxon over patients, two-sided.
+
+| Data set | Bony / none | Rigid + grad | Deform + grad | **Tumor + grad** | Tumor vs rigid + grad | Tumor vs bony |
+|---|---|---|---|---|---|---|
+| **SPARE clinical, primary (9 pts, bins 6 + 1)** | 4.96 (ideal bony) | 5.42 | 5.18 | **4.63** | 5/9, −0.79, p = 0.30 | 4/9, −0.33, p = 1 |
+| SPARE Monte Carlo SC (9 pts) | 7.04 (none) | 4.67 | 3.68 | **3.13** | **8/9, −1.54, p = 0.012** | |
+| SPARE Monte Carlo NS (8 pts) | 7.13 (none) | 4.52 | 3.06 | **2.37** | **8/8, −2.15, p = 0.008** | |
+| 4D-Lung test intra, `all` (14 pts) | 2.88 (ideal bony) | 3.92 | 4.78 | 4.96 | 5/14, +1.05, p = 0.15 | 4/14, +2.09, p = 0.017 (worse) |
+| 4D-Lung test inter, `all` (12 pts) | 9.56 (ideal bony) | 9.28 | 8.26 | 9.19 | 7/12, −0.09, p = 0.73 | 6/12, −0.37, p = 0.85 |
+
+- **Primary hypotheses not confirmed** on SPARE clinical: H1 (vs rigid + grad) p = 0.30, H2 (vs ideal
+  bony setup) p = 1. The tumor method has the lowest mean of all methods (4.63 mm; Varian 3.82 vs
+  bony 4.47, Elekta 5.63 vs 5.58), but the gains are not consistent across patients.
+- **Secondary, Monte Carlo (real projections, no physics mismatch beyond the data's own): clear
+  gain**, best method in both sets, 8/9 and 8/8 patients better than rigid + grad, and fewer
+  failures (pairs > 5 mm: SC 9 % vs 25 % rigid + grad, 13 % deform + grad; NS 4 %).
+- **4D-Lung (simulated `all` physics): no gain, worse than rigid + grad on intra-session.** The
+  dev check had predicted the opposite (3.34 vs 4.22 mm on 5 sessions): the 5-session dev set
+  misled a third time.
+- Exploratory (after the test, not for claims): on 4D-Lung intra the local translation hurts most
+  when the true tumor motion is small (Spearman −0.36 between the gain and the motion) and on small
+  tumors; it helps on large inter-session changes of large tumors. The 3 free parameters add noise
+  when there is little to find: the method needs to know when not to move — which is the
+  uncertainty question of the diffusion plan (`docs/diffusion_prior_plan.md`).
