@@ -753,3 +753,7 @@ trained without the fold's patients. 2D/3D test on fold 0 (= the dev patients, p
 the 15 others): 4D-Lung dev intra, `all` physics, grad, target phases 0, 10, 20, 80, 90 % (25 cases,
 5 sessions). Gate: PCA mean tumor error < deform + grad (free 7³ grid) on these 25 cases; otherwise
 the learned-prior route is reconsidered before training the diffusion model further.
+
+**Gate M1 result (fold 0, 25 cases).** Mean tumor error: rigid + grad 3.55 mm, deform + grad (free
+7³) 3.06, **PCA prior (10 modes) 2.86**, ideal bony setup 3.25. PCA < deform in 16/25 cases and
+4/5 sessions → **pass**, by a small margin (0.2 mm on 5 sessions).
