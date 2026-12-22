@@ -710,3 +710,19 @@ Tumor error per patient (mm), mean; p = paired Wilcoxon over patients, two-sided
   tumors; it helps on large inter-session changes of large tumors. The 3 free parameters add noise
   when there is little to find: the method needs to know when not to move — which is the
   uncertainty question of the diffusion plan (`docs/diffusion_prior_plan.md`).
+
+## Diffusion prior, step M0: real deformation fields (protocol, 2026-12-22)
+
+Plan: `docs/diffusion_prior_plan.md`. 3D/3D registration (`src/xray2ct/register3d.py`: control
+grids 4 → 8 → 16, local NCC on μ, diffusion regularization) of every 4D-Lung pair
+(`scripts/fields_4dlung.py`): 720 intra-session pairs (phase 50 % → each other phase) and 354
+inter-session pairs (every ordered pair of sessions, bone-aligned, couch removed).
+First check on one dev session: lung Dice 0.90 → 0.98 and 0.95 → 0.98, tumor centroid 2.6 → 1.5
+and 2.3 → 0.7 mm, folds ≤ 0.005 % of voxels.
+
+- **Tuning (dev patients, 45 intra pairs):** regularization ∈ {0.3, 1, 3} × local NCC window ∈ {5,
+  7, 9} voxels. Rule: lowest median tumor centroid error among settings with mean folds < 0.1 % and
+  median lung Dice ≥ 0.97; within 0.1 mm, the stronger regularization.
+- **Gate M0 (all pairs, reported separately for intra and inter):** median tumor centroid error
+  after registration ≤ 1.5 mm. The drawn contours themselves vary between phases, so this is an
+  upper bound on the field error at the tumor.
