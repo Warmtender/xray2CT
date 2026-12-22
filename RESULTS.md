@@ -726,3 +726,8 @@ and 2.3 → 0.7 mm, folds ≤ 0.005 % of voxels.
 - **Gate M0 (all pairs, reported separately for intra and inter):** median tumor centroid error
   after registration ≤ 1.5 mm. The drawn contours themselves vary between phases, so this is an
   upper bound on the field error at the tumor.
+
+**Tuning result (dev, 45 intra pairs; median tumor centroid error before registration 2.23 mm).**
+After: 1.08–1.27 mm for every setting, lung Dice 0.975–0.979 (before 0.951), folds ≤ 0.002 %.
+Lowest median 1.08 mm (reg 0.3, window 9); within 0.1 mm, the strongest regularization is reg 3 /
+window 9 (1.11 mm, no folding at all: Jacobian > 0 everywhere) → **frozen: reg 3, window 9**.
