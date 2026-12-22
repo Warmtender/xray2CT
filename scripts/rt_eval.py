@@ -12,6 +12,8 @@ Methods (--method) estimate u from the planning CT and the radiographs only:
   rigid    6-DoF rigid 2D/3D registration (current clinical practice);
   motion   rigid + breathing amplitude along the patient's own motion model (as from a 4D planning CT);
   deform   rigid, then rigid + generic smooth deformation (--ctrl^3 control grid);
+  pca      rigid, then rigid + a linear motion prior (PCA of real 3D/3D fields, --prior; step M1 of
+           docs/diffusion_prior_plan.md): the coefficients of the K modes replace the free grid;
   tumor    rigid, then a local translation of the tumor region (3 parameters) on top of the frozen
            rigid field, weighted by w(x) = exp(-d(x)^2 / 2 sigma^2) with d the distance to the
            planning tumor (--tumor-sigma), measured only in the detector region where the tumor
@@ -60,6 +62,7 @@ from xray2ct.deform import (HEART, LUNG, SPACING, TUMOR, bone_align, couch_mask,
                             rigid_disp, warp)
 from xray2ct.evaluation import summarize, write_rows
 from xray2ct.metrics import psnr
+from xray2ct.motion_prior import ctrl_from_coeffs, patient_folds
 from xray2ct.physics import SCENARIOS, bone_mu, degrade
 from xray2ct.rtk import RayProjector
 from xray2ct.similarity import SIMILARITIES
@@ -70,7 +73,7 @@ VERTEBRAE = 9
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "tumor", "oracle"], default="rigid")
+    p.add_argument("--method", choices=["none", "rigid", "motion", "deform", "pca", "tumor", "oracle"], default="rigid")
     p.add_argument("--dataset", choices=["synthetic", "4dlung", "spare"], default="synthetic")
     p.add_argument("--kind", choices=["NS", "SC", "CV", "CE"], default="NS",
                    help="spare: Monte Carlo without (NS) / with (SC) scatter, clinical Varian (CV) / Elekta (CE)")
@@ -106,6 +109,8 @@ def parse_args():
     p.add_argument("--tumor-prior", type=float, default=5.0, help="tumor: prior std of the local translation, mm")
     p.add_argument("--roi-margin", type=int, default=8,
                    help="tumor: margin (detector pixels) around the tumor's projected bounding box")
+    p.add_argument("--prior", help="pca: prior file (scripts/build_pca_prior.py); '{fold}' is replaced by "
+                   "the case's patient fold, so a case never meets a prior trained on its patient")
     p.add_argument("--tag", default="", help="suffix of the output tag (hyperparameter sweeps)")
     p.add_argument("--out", default="runs/rt")
     p.add_argument("--seed", type=int, default=0)
@@ -311,6 +316,8 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
     trans = torch.zeros(3, device=dev, requires_grad=True)
     amp = torch.zeros(1, device=dev, requires_grad=True)
     ctrl = torch.zeros(3, args.ctrl, args.ctrl, args.ctrl, device=dev, requires_grad=True)
+    prior = args.prior_data if method == "pca" else None
+    coef = torch.zeros(len(prior["std"]) if prior else 1, device=dev, requires_grad=True)
     basis = breathing_disp(lab0, 1.0) if method == "motion" else None  # linear in the amplitude
     w = args.prior_weight
     sim = SIMILARITIES[args.sim]
@@ -321,6 +328,8 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
             u = u + amp * basis
         if with_def and method == "deform":
             u = u + ctrl_disp(ctrl, n)
+        if with_def and method == "pca":
+            u = u + ctrl_disp(ctrl_from_coeffs(prior, coef), n)
         return u
 
     def objective(with_def):
@@ -332,14 +341,16 @@ def estimate(method, mu0, lab0, imgs, proj, pose, args):
                     z.append(amp / args.breath_std)
                 if with_def and method == "deform":
                     z.append(ctrl.flatten() / args.def_sigma)
+                if with_def and method == "pca":
+                    z.append(coef)
                 loss = loss + w * 0.5 * torch.cat(z).square().mean()
             return loss
         return f
 
     with torch.enable_grad():
         optimize(objective(False), [rot, trans], args.iters, args.lr)  # stage 1: rigid
-        if method in ("motion", "deform"):
-            params = [rot, trans] + ([amp] if method == "motion" else [ctrl])
+        if method in ("motion", "deform", "pca"):
+            params = [rot, trans] + {"motion": [amp], "deform": [ctrl], "pca": [coef]}[method]
             optimize(objective(True), params, args.iters, args.lr)  # stage 2: rigid + deformation
     with torch.no_grad():
         return field(True)
@@ -449,6 +460,19 @@ def main():
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
+    if args.method == "pca":
+        if not args.prior:
+            raise SystemExit("--method pca needs --prior")
+        priors, folds = {}, {}
+        if "{fold}" in args.prior and args.dataset == "4dlung":
+            with open(root / "index.csv") as f:
+                folds = patient_folds(r["patient"] for r in csv.DictReader(f) if r["ok"] == "True")
+        def prior_for(cid):  # noqa: E306
+            path = args.prior.format(fold=folds[next(p for p in folds if cid.startswith(p))]) if folds else args.prior
+            if path not in priors:
+                priors[path] = {k: (v.to(args.device) if torch.is_tensor(v) else v)
+                                for k, v in torch.load(path, weights_only=False).items()}
+            return priors[path]
     rows, t0 = [], time.time()
     for i, (cid, plan, target) in enumerate(cases):
         gen = torch.Generator().manual_seed(args.seed * 100_003 + i)  # same case for every method
@@ -463,6 +487,8 @@ def main():
             with torch.no_grad():
                 imgs = treatment_images(case["mu_k"], proj, pose, phys, gen, args)
             case_proj = proj
+        if args.method == "pca":
+            args.prior_data = prior_for(cid)
         if args.method == "oracle":
             u_est = case["u_true"]
         else:
@@ -474,7 +500,7 @@ def main():
         if i == 0:
             save_figure(out / f"case_{args.split}.png", case["mu0"], case["mu_k"], warp(case["mu0"], u_est),
                         case["lab0"], u_est)
-    summary = summarize(rows) | {k: v for k, v in vars(args).items() if k != "device"}
+    summary = summarize(rows) | {k: v for k, v in vars(args).items() if k not in ("device", "prior_data")}
     write_rows(out / f"eval_{args.split}_per_subject.csv", rows)
     (out / f"eval_{args.split}.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps({k: round(v, 3) for k, v in summary.items() if isinstance(v, float) and not k.endswith("_std")}, indent=2))
