@@ -30,9 +30,25 @@ def warp_any(vol: torch.Tensor, disp: torch.Tensor, extent_mm: float) -> torch.T
     return F.grid_sample(vol[None], grid, mode="bilinear", padding_mode="border", align_corners=False)[0]
 
 
+def box_mean(x: torch.Tensor, win: int) -> torch.Tensor:
+    """Mean over a win^3 box (odd win) of (C, m, m, m), windows clipped at the borders (same as
+    avg_pool3d(..., count_include_pad=False)), separable with cumulative sums: O(1) per voxel and
+    axis instead of O(win^3)."""
+    r = win // 2
+    out = x
+    for d in (1, 2, 3):
+        m = out.shape[d]
+        c = F.pad(out.cumsum(d).movedim(d, -1), (1, 0)).movedim(-1, d)  # c[k] = sum of the first k
+        hi = torch.arange(m, device=x.device).add(r + 1).clamp(max=m)
+        lo = torch.arange(m, device=x.device).sub(r).clamp(min=0)
+        out = (c.index_select(d, hi) - c.index_select(d, lo)) / (hi - lo).to(x.dtype).view(
+            [-1 if k == d else 1 for k in range(out.dim())])
+    return out
+
+
 def lncc(a: torch.Tensor, b: torch.Tensor, mask: torch.Tensor, win: int = 7, eps: float = 1e-3):
     """Mean local NCC (box window win^3) of (1, m, m, m) volumes over mask (1, m, m, m)."""
-    pool = lambda x: F.avg_pool3d(x[None], win, stride=1, padding=win // 2, count_include_pad=False)[0]  # noqa: E731
+    pool = lambda x: box_mean(x, win)  # noqa: E731
     ma, mb = pool(a), pool(b)
     va = (pool(a * a) - ma * ma).clamp_min(0)
     vb = (pool(b * b) - mb * mb).clamp_min(0)
