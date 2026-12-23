@@ -496,8 +496,9 @@ def main():
         args.split += "_body"
     if args.tag:
         args.split += f"_{args.tag}"
+    order = list(range(len(cases)))  # case index -> seed: a shard keeps the seeds of the full run
     if args.nshards > 1:
-        cases = cases[args.shard::args.nshards]
+        order = order[args.shard::args.nshards]
         args.split += f"_s{args.shard}"
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
@@ -524,7 +525,7 @@ def main():
                     priors[path] = (model.eval().requires_grad_(False), d["c"])
             return priors[path]
     rows, t0 = [], time.time()
-    for i, (cid, plan, target) in enumerate(cases):
+    for i, (cid, plan, target) in ((k, cases[k]) for k in order):
         gen = torch.Generator().manual_seed(args.seed * 100_003 + i)  # same case for every method
         if args.dataset == "spare":
             case = make_case_spare(root, plan, proj.drr, args.device)
