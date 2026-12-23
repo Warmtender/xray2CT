@@ -84,9 +84,13 @@ class UNet3D(nn.Module):
 class EDM(nn.Module):
     """EDM denoiser D(x; sigma) = c_skip x + c_out F(c_in x, c_noise) in mm."""
 
-    def __init__(self, sigma_data: float, net: nn.Module | None = None):
+    def __init__(self, sigma_data: float, sigma_max: float | None = None, net: nn.Module | None = None):
+        """sigma_data: per-element std of the data; sigma_max: largest noise level, which must exceed
+        the data's spread along its principal directions (fields are strongly correlated: their L2
+        norm, hundreds of mm, matters, not the per-element std)."""
         super().__init__()
         self.sigma_data = sigma_data
+        self.sigma_max = sigma_max or 20 * sigma_data
         self.net = net or UNet3D()
 
     def forward(self, x, sigma, cond, kind):
@@ -97,14 +101,12 @@ class EDM(nn.Module):
         c_in = 1 / (s ** 2 + sd ** 2).sqrt()
         return c_skip * x + c_out * self.net(c_in * x, sigma.log() / 4, cond, kind)
 
-    def loss(self, x0, cond, kind, p_mean=-1.2, p_std=1.2, sigma_min=0.02, sigma_max_rel=20.0):
+    def loss(self, x0, cond, kind, p_mean=-1.2, p_std=1.2, sigma_min=0.02):
         """Noise levels: half EDM's log-normal (relative to sigma_data), half log-uniform over the
-        whole sampling range [sigma_min, sigma_max_rel * sigma_data]. The log-normal alone almost
-        never reaches the sampler's first levels (> 8 sigma_data), where the untrained denoiser
-        collapsed the samples towards zero (gate M2, first run)."""
+        whole sampling range [sigma_min, sigma_max], so every level the sampler visits is trained."""
         b, dev = x0.shape[0], x0.device
         lognormal = (torch.randn(b, device=dev) * p_std + p_mean).exp() * self.sigma_data
-        lo, hi = math.log(sigma_min), math.log(sigma_max_rel * self.sigma_data)
+        lo, hi = math.log(sigma_min), math.log(self.sigma_max)
         loguniform = (lo + (hi - lo) * torch.rand(b, device=dev)).exp()
         sigma = torch.where(torch.rand(b, device=dev) < 0.5, lognormal, loguniform)
         s = sigma.view(-1, 1, 1, 1, 1)
@@ -126,7 +128,7 @@ def sample(model: EDM, cond, kind, shape, steps=40, sigma_min=0.02, sigma_max=No
     x_t is added after each ODE step, as in diffusion posterior sampling (no Heun correction then).
     guide_step (mm): if given, the gradient is normalized per sample to this RMS step, which makes
     the guidance strength independent of the similarity's scale."""
-    sigma_max = sigma_max or 20 * model.sigma_data
+    sigma_max = sigma_max or model.sigma_max
     device = cond.device
     sig = edm_sigmas(steps, sigma_min, sigma_max, device=device)
     x = torch.randn(shape, device=device, generator=generator) * sig[0]

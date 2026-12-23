@@ -19,7 +19,7 @@ import torch
 
 from xray2ct.data import hu_to_mu
 from xray2ct.deform import TUMOR
-from xray2ct.diffusion import EDM, cond_grid
+from xray2ct.diffusion import EDM, cond_grid, sample
 from xray2ct.motion_prior import patient_folds
 
 
@@ -60,7 +60,7 @@ def flip_lr(ctrl, cond):
 
 
 @torch.no_grad()
-def heldout_loss(model, x, cond, kind, sigmas=(0.5, 2.0, 8.0), gen=None):
+def heldout_loss(model, x, cond, kind, sigmas=(0.5, 2.0, 8.0, 64.0), gen=None):
     """Denoising MSE (mm^2) at fixed noise levels, a stable number to compare checkpoints."""
     out = []
     for s in sigmas:
@@ -89,9 +89,10 @@ def main():
     x, cond, kind = (t.to(dev) for t in load_set(fields, data, train, c))
     hx, hcond, hkind = (t.to(dev) for t in load_set(fields, data, held, c)) if held else (None,) * 3
     sigma_data = x.std().item()
+    sigma_max = 1.5 * x.flatten(1).norm(dim=1).max().item()  # beyond the largest field (L2, mm)
     print(f"fold {a.fold}: {len(train)} training fields ({len(set(r['patient'] for r in train))} patients), "
-          f"{len(held)} held out; sigma_data {sigma_data:.2f} mm", flush=True)
-    model = EDM(sigma_data).to(dev)
+          f"{len(held)} held out; sigma_data {sigma_data:.2f} mm, sigma_max {sigma_max:.0f} mm", flush=True)
+    model = EDM(sigma_data, sigma_max).to(dev)
     ema = copy.deepcopy(model).eval()
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=0.05)
@@ -117,11 +118,17 @@ def main():
         if step % 1000 == 0 or step == a.steps:
             msg = f"step {step}: loss {run:.4f}"
             if hx is not None:
-                msg += " | held-out MSE at sigma 0.5/2/8 mm: " + " / ".join(
+                msg += " | held-out MSE at sigma 0.5/2/8/64 mm: " + " / ".join(
                     f"{v:.3f}" for v in heldout_loss(ema, hx, hcond, hkind, gen=gen))
             print(msg + f" ({time.time() - t0:.0f} s)", flush=True)
+    if hx is not None:  # sample amplitude check (a collapsed sampler gives fields far smaller than the data)
+        with torch.no_grad():
+            rms = lambda v: v.square().mean((1, 2, 3, 4)).sqrt()  # noqa: E731
+            j = torch.linspace(0, len(hx) - 1, 8).long()
+            xs = sample(ema, hcond[j], hkind[j], (8, *hx.shape[1:]), generator=gen)
+            print(f"held-out sample RMS {rms(xs).mean():.2f} mm vs true fields {rms(hx).mean():.2f} mm", flush=True)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"ema": ema.state_dict(), "sigma_data": sigma_data, "fold": a.fold, "c": c,
+    torch.save({"ema": ema.state_dict(), "sigma_data": sigma_data, "sigma_max": sigma_max, "fold": a.fold, "c": c,
                 "train_patients": sorted({r["patient"] for r in train}), "args": vars(a)}, a.out)
 
 

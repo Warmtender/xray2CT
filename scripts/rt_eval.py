@@ -514,7 +514,7 @@ def main():
                 if args.method == "pca":
                     priors[path] = {k: (v.to(args.device) if torch.is_tensor(v) else v) for k, v in d.items()}
                 else:
-                    model = EDM(d["sigma_data"]).to(args.device)
+                    model = EDM(d["sigma_data"], d.get("sigma_max")).to(args.device)
                     model.load_state_dict(d["ema"])
                     priors[path] = (model.eval().requires_grad_(False), d["c"])
             return priors[path]

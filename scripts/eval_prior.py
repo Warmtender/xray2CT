@@ -52,7 +52,7 @@ def main():
     held = sorted((r for r in rows if folds[r["patient"]] == a.fold), key=lambda r: r["id"])
     held = held[:: max(1, len(held) // a.limit)][: a.limit]
     ck = torch.load(a.diffusion, weights_only=False, map_location=dev)
-    model = EDM(ck["sigma_data"]).to(dev)
+    model = EDM(ck["sigma_data"], ck.get("sigma_max")).to(dev)
     model.load_state_dict(ck["ema"])
     model.eval().requires_grad_(False)
     pca = {k: (v.to(dev) if torch.is_tensor(v) else v) for k, v in torch.load(a.pca, weights_only=False).items()}
