@@ -782,3 +782,18 @@ pipeline on the 25 dev cases of gate M1 (`all` physics), guidance step ∈ {0.05
 against rigid, free deform and PCA from M1. Exploratory: fold 0 has now been used for every
 choice; any conclusion needs folds 1–4. If diffusion does not beat PCA here, PCA becomes the
 candidate for the confirmatory test.
+
+**Exploratory M3 result (fold 0, 25 cases, `all` physics).** Mean tumor error: **PCA 2.86 mm**, free
+deform 3.06, guided diffusion 3.07 (step 0.1) / 3.25 (0.05) / 3.27 (0.2), ideal bony 3.25, rigid
+3.55. Diffusion < PCA in 8–11/25 cases: **diffusion does not beat PCA** → PCA is the candidate for
+the confirmatory test, as decided beforehand. One encouraging signal, to verify on other folds:
+the spread of the tumor over the 8 guided samples follows the actual error (Spearman ρ = +0.35,
++0.38, +0.47 for steps 0.05, 0.1, 0.2; n = 25): the uncertainty idea (H2 of the plan) may hold
+even if the accuracy idea (H1) does not.
+
+## PCA motion prior: confirmatory test (protocol fixed before running)
+
+4D-Lung test patients (folds 1–4, 69 sessions / 14 patients), intra phase 50 → 0, `all` physics,
+gradient correlation; each case uses the PCA prior of its own fold (trained without its patients;
+K = 10, frozen at M1). Primary: PCA + grad < deform + grad (free 7³, the earlier test run), per
+patient, paired Wilcoxon two-sided. Secondary: PCA vs rigid + grad and vs the ideal bony setup.
