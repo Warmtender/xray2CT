@@ -775,3 +775,10 @@ Medians, best of 8 samples. Three runs on fold 0, all reported:
 - v3: the diffusion prior covers held-out deformations better than PCA over the whole field, but
   not at the tumor (tie), and its samples are still ~1/3 too small. **Gate M2 as written (better on
   both) is not met.** No folds in any sample.
+
+**Decision (with the project owner): exploratory M3 on fold 0 despite the unmet M2 gate.**
+Guided diffusion (v3 fold-0 model, 8 samples, 40 steps, gradient correlation) in the 2D/3D
+pipeline on the 25 dev cases of gate M1 (`all` physics), guidance step ∈ {0.05, 0.1, 0.2} mm,
+against rigid, free deform and PCA from M1. Exploratory: fold 0 has now been used for every
+choice; any conclusion needs folds 1–4. If diffusion does not beat PCA here, PCA becomes the
+candidate for the confirmatory test.
