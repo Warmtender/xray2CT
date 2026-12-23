@@ -757,3 +757,21 @@ the learned-prior route is reconsidered before training the diffusion model furt
 **Gate M1 result (fold 0, 25 cases).** Mean tumor error: rigid + grad 3.55 mm, deform + grad (free
 7³) 3.06, **PCA prior (10 modes) 2.86**, ideal bony setup 3.25. PCA < deform in 16/25 cases and
 4/5 sessions → **pass**, by a small margin (0.2 mm on 5 sessions).
+
+## Diffusion prior, step M2 (fold 0 = dev patients, 45 held-out intra fields, 8 samples each)
+
+Medians, best of 8 samples. Three runs on fold 0, all reported:
+
+| Run | Sample amplitude (vs true) | Field coverage RMS, PCA → diffusion | Tumor displacement error, PCA → diffusion |
+|---|---|---|---|
+| v1 | 0.27 vs 1.35 mm (collapsed) | 0.98 → 0.98 (24/45, p = 0.30) | 1.27 → 1.59 (worse, p = 0.002) |
+| v2: training noise covers the sampling range | 0.27 vs 1.35 mm (collapsed) | 0.98 → 1.01 | 1.27 → 1.83 (worse) |
+| **v3: σ_max from the fields' L2 norm (543 mm instead of 24)** | 0.86 vs 1.28 mm (RMS, sampling check) | 0.98 → **0.88** (38/45 better, p = 3×10⁻⁸) | 1.27 → 1.39 (24/45, p = 0.79) |
+
+- v1/v2 bug: σ_max was set from the per-element std (20 × 1.2 mm). Deformation fields are strongly
+  correlated: along their principal directions they extend over hundreds of mm (L2), so the
+  starting "noise" did not hide the data and the sampler never created the deformation (the
+  denoiser recovered a true field from noise σ = 24 mm to 0.66 mm: σ_max hid nothing).
+- v3: the diffusion prior covers held-out deformations better than PCA over the whole field, but
+  not at the tumor (tie), and its samples are still ~1/3 too small. **Gate M2 as written (better on
+  both) is not met.** No folds in any sample.
