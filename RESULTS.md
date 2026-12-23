@@ -797,3 +797,17 @@ even if the accuracy idea (H1) does not.
 gradient correlation; each case uses the PCA prior of its own fold (trained without its patients;
 K = 10, frozen at M1). Primary: PCA + grad < deform + grad (free 7³, the earlier test run), per
 patient, paired Wilcoxon two-sided. Secondary: PCA vs rigid + grad and vs the ideal bony setup.
+
+## Diffusion as an uncertainty estimator (H2): protocol fixed before running
+
+The point estimate is the PCA prior (best method on dev); the guided diffusion is used only to
+say how much to trust it. Diffusion v3 trained per fold (folds 1–4, intra fields, same recipe as
+fold 0); guided sampling with step 0.2 mm (highest uncertainty–error correlation on fold 0; chosen
+on dev), 8 samples, 40 steps; 4D-Lung test, intra phase 50 → 0, `all` physics, grad (69 sessions,
+14 patients). Uncertainty u = spread of the tumor centroid over the 8 samples (`unc_mm`).
+
+- **H2 (primary):** Spearman ρ(u, error of PCA + grad on the same session) > 0, one-sided,
+  α = 0.05, 69 sessions. Sessions of one patient are not independent: also reported with
+  patient-level averages (n = 14) and a permutation test within patients.
+- Secondary: ρ with the errors of rigid + grad, of deform + grad and of the diffusion mean itself;
+  error of PCA on the sessions kept when the 20 % most uncertain are flagged, vs all sessions.

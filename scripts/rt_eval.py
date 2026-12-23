@@ -121,6 +121,8 @@ def parse_args():
     p.add_argument("--guide-step", type=float, default=0.1, help="diffusion: guidance step per sampling step, mm RMS")
     p.add_argument("--diff-kind", choices=["intra", "inter"],
                    help="diffusion: kind of change to sample (default: inter for --pairs inter and SPARE)")
+    p.add_argument("--shard", type=int, default=0, help="run cases shard::nshards only (tag suffix _s<shard>)")
+    p.add_argument("--nshards", type=int, default=1)
     p.add_argument("--tag", default="", help="suffix of the output tag (hyperparameter sweeps)")
     p.add_argument("--out", default="runs/rt")
     p.add_argument("--seed", type=int, default=0)
@@ -494,6 +496,9 @@ def main():
         args.split += "_body"
     if args.tag:
         args.split += f"_{args.tag}"
+    if args.nshards > 1:
+        cases = cases[args.shard::args.nshards]
+        args.split += f"_s{args.shard}"
     phys = SCENARIOS[args.physics]
     proj = Projector(template, n_views=args.views, arc_deg=90.0).to(args.device)
     pose = proj.poses(1)  # calibrated nominal geometry; the patient moves, not the imager
